@@ -549,6 +549,7 @@ struct LocalProjection{M <: OLSMatrixEstimator} <: AbstractLocalProjection
     sample::Symbol              # :varying (per-horizon rows) or :fixed (rows complete at all horizons)
     unit::Union{Symbol, Nothing}  # panel unit identifier column, if any
     time::Union{Symbol, Nothing}  # time column, if any
+    weights::Union{Symbol, Nothing}  # observation weight column, if any
     data::NamedTuple            # input table in time order; cluster columns are read from it
     rows::Vector{BitVector}     # rows of `data` used at each horizon, element h + 1 for horizon h
     vcov_estimator::Any         # covariance estimator as given, with clusters named by column
@@ -568,6 +569,7 @@ function Base.show(io::IO, ::MIME"text/plain", lp::LocalProjection)
     println(io, "  Sample:     $(lp.sample)")
     lp.unit === nothing || println(io, "  Unit:       $(lp.unit)")
     lp.time === nothing || println(io, "  Time:       $(lp.time)")
+    lp.weights === nothing || println(io, "  Weights:    $(lp.weights)")
     println(io, "  Vcov:       $(repr(_vcov_estimator(lp)))")
     return println(io, "  Obs (h=0:$(lp.horizon)): $(join(nobs(lp), ", "))")
 end
@@ -607,7 +609,8 @@ function Base.:+(lp::LocalProjection, v::VcovSpec)
     models = _apply_vcov(lp, v.source)
     return LocalProjection{eltype(models)}(
         models, lp.horizon, lp.response, lp.shock, lp.base_formula, lp.coef_names,
-        lp.h0_identity, lp.sample, lp.unit, lp.time, lp.data, lp.rows, v.source
+        lp.h0_identity, lp.sample, lp.unit, lp.time, lp.weights, lp.data, lp.rows,
+        v.source
     )
 end
 
@@ -1065,6 +1068,28 @@ function _panel_order(tbl, unit, time)
 end
 
 """
+    _weight_column(tbl, name) -> Union{Vector{Float64}, Nothing}
+
+The observation weights in column `name` of `tbl`, as `Float64` with `NaN` in place of
+`missing`, or `nothing` when `name` is `nothing`. A `missing` or `NaN` weight makes its
+row unavailable at every horizon. Weights must be numeric, and the available ones
+finite and nonnegative; a zero weight drops the row from the fit, as in Regress.
+"""
+_weight_column(tbl, ::Nothing) = nothing
+function _weight_column(tbl, name::Symbol)
+    haskey(tbl, name) || throw(ArgumentError("weights column `$name` is not in the data"))
+    col = tbl[name]
+    nonmissingtype(eltype(col)) <: Real || throw(
+        ArgumentError("weights column `$name` must be numeric (got eltype $(eltype(col)))")
+    )
+    w = _nan_floats(col)
+    any(v -> !isnan(v) && (v < 0 || isinf(v)), w) && throw(
+        ArgumentError("weights column `$name` contains negative or infinite values")
+    )
+    return w
+end
+
+"""
     _select_shock(shock, coef_names, endo_names) -> Symbol
 
 Validate a user-supplied `shock`, or pick the default: the first endogenous regressor
@@ -1091,19 +1116,21 @@ function _select_shock(shock, coef_names, endo_names)
 end
 
 """
-    _lp_design(formula, data, horizon, shock, instrumented::Bool, unit, time)
+    _lp_design(formula, data, horizon, shock, instrumented::Bool, unit, time, weights)
 
 Parse `formula` and build the matrices shared by every horizon of [`lp`](@ref) and
 [`lpiv`](@ref). `instrumented` states whether `(endogenous ~ instruments)` terms are
 required (`lpiv`) or forbidden (`lp`). `unit` and `time` name the panel columns, or are
-`nothing`; see [`_panel_order`](@ref).
+`nothing`; see [`_panel_order`](@ref). `weights` names the observation weight column, or
+is `nothing`; see [`_weight_column`](@ref).
 
 Returns a `NamedTuple` with the regressor matrix `X = [exogenous endogenous]`, the
 instrument matrix `Z = [exogenous instruments]` (equal to `X` without instruments),
 coefficient, endogenous and instrument names, the response name, the unwrapped LHS,
 whether the coefficients include `(Intercept)`, the columns named by `fe(column)` terms
 (time-ordered, one vector per fixed effect), the data as a `Tables.ColumnTable` in time
-order, the row range of each unit, and the validated shock. With fixed effects the
+order, the row range of each unit, the weights in time order (`nothing` without
+`weights`), and the validated shock. With fixed effects the
 intercept is dropped: the fixed effects absorb it.
 
 Rows are never dropped here: leads must be computed on the full table. `missing` in
@@ -1111,7 +1138,8 @@ numeric columns becomes `NaN` and is excluded per horizon by
 [`_lp_estimate_horizons`](@ref).
 """
 function _lp_design(
-        formula::FormulaTerm, data, horizon::Integer, shock, instrumented::Bool, unit, time
+        formula::FormulaTerm, data, horizon::Integer, shock, instrumented::Bool, unit, time,
+        weights
     )
     horizon < 0 && throw(ArgumentError("horizon must be non-negative (got $horizon)"))
     Tables.istable(data) || throw(
@@ -1122,6 +1150,7 @@ function _lp_design(
     )
     all_vars = _extract_all_vars_from_formula(formula)
     tbl, groups = _panel_order(Tables.columntable(data), unit, time)
+    w = _weight_column(tbl, weights)
     tbl = _missing_to_nan(tbl, all_vars)
 
     exo_raw, iv_raw = _split_rhs(formula.rhs)
@@ -1197,7 +1226,7 @@ function _lp_design(
         coef_names, endo_names, instr_names, response, lhs,
         has_intercept = "(Intercept)" in coef_names,
         fe = [tbl[name] for name in fe_names],
-        data = tbl, groups,
+        data = tbl, groups, weights = w,
         shock = _select_shock(shock, coef_names, endo_names),
     )
 end
@@ -1205,35 +1234,31 @@ end
 # Regress uses `has_intercept` for the TSS behind R², the model F-test DOF and the
 # first-stage regressions of `first_stage`/`weakivtest`. `coefnames` names the columns of
 # `X`, so `coefnames(horizonmodel(lp, h)) == coefnames(lp)`. `fe` is `nothing` or a tuple
-# of group vectors aligned with the rows of `X`.
+# of group vectors aligned with the rows of `X`, and `weights` is `nothing` or a vector
+# aligned with them.
 # `options` are fit options given to `lp`/`lpiv`, passed to Regress unchanged so that an
 # unknown or unsupported one fails with Regress's own error.
 function _fit_horizon(
-        ::Nothing, X, Z, y, n_endogenous, has_intercept, coefnames, fe; options...
+        ::Nothing, X, Z, y, n_endogenous, has_intercept, coefnames, fe, weights; options...
     )
-    return ols(X, y; has_intercept, coefnames, fe, options...)
+    return ols(X, y; has_intercept, coefnames, fe, weights, options...)
 end
 function _fit_horizon(
-        estimator, X, Z, y, n_endogenous, has_intercept, coefnames, fe; options...
+        estimator, X, Z, y, n_endogenous, has_intercept, coefnames, fe, weights; options...
     )
     return iv(
         estimator, collect(Z), collect(X), collect(y);
-        has_intercept, n_endogenous, coefnames, fe, options...
+        has_intercept, n_endogenous, coefnames, fe, weights, options...
     )
 end
 
-# Keywords of Regress's matrix fits that `lp`/`lpiv` set from the formula and data, or
-# that would need slicing to each horizon's rows.
-const _RESERVED_FIT_OPTIONS = (:fe, :has_intercept, :coefnames, :n_endogenous, :weights)
+# Keywords of Regress's matrix fits that `lp`/`lpiv` set from the formula and data.
+const _RESERVED_FIT_OPTIONS = (:fe, :has_intercept, :coefnames, :n_endogenous)
 
 function _check_fit_options(options)
     for k in keys(options)
         k in _RESERVED_FIT_OPTIONS && throw(
-            ArgumentError(
-                k === :weights ?
-                    "`weights` is not supported: each horizon uses its own rows" :
-                    "`$k` is set from the formula and cannot be passed as a fit option"
-            )
+            ArgumentError("`$k` is set from the formula and cannot be passed as a fit option")
         )
     end
     return NamedTuple(options)
@@ -1241,7 +1266,7 @@ end
 
 """
     _lp_estimate_horizons(estimator, X, Z, n_endogenous, has_intercept, coef_names, fe,
-        lhs, data, groups, horizon, sample; options)
+        lhs, data, groups, horizon, sample; weights, options)
 
 Fit one model per horizon `0:horizon` and return the models, the rows each model was
 fitted on, and the index of the column of `X` that equals the horizon-0 response on the
@@ -1249,8 +1274,10 @@ horizon-0 rows (`nothing` when no column does; see [`_h0_identity`](@ref)): OLS 
 `Regress.iv(estimator, ...)`. With `sample = :varying`, each horizon uses the rows where
 `X`, `Z` and the transformed response at that horizon are all non-`NaN`; with
 `sample = :fixed`, every horizon uses the rows where they are non-`NaN` at all horizons.
-Regress then drops the rows of fixed-effect singletons unless `options` contains
-`drop_singletons = false`. The response is computed within each block of rows in `groups`. `has_intercept` tells
+A `NaN` in `weights` (a vector aligned with the rows of `X`, or `nothing`) makes its row
+unavailable at every horizon. Regress then drops the rows with zero weight, and the
+rows of fixed-effect singletons unless `options` contains `drop_singletons = false`.
+The response is computed within each block of rows in `groups`. `has_intercept` tells
 Regress whether `X` contains an intercept column; `coef_names` names the columns of `X`.
 `fe` holds one group vector per absorbed fixed effect, aligned with the rows of `X`; each
 horizon absorbs them on its own rows. `options` are passed to every horizon's fit.
@@ -1261,12 +1288,14 @@ abstract return types of StatsModels.
 function _lp_estimate_horizons(
         estimator, X::Matrix{Float64}, Z::Matrix{Float64}, n_endogenous::Int,
         has_intercept::Bool, coef_names::Vector{String}, fe::AbstractVector, lhs, data,
-        groups, horizon::Integer, sample::Symbol; options::NamedTuple = (;)
+        groups, horizon::Integer, sample::Symbol;
+        weights::Union{Vector{Float64}, Nothing} = nothing, options::NamedTuple = (;)
     )
     sample in (:varying, :fixed) || throw(
         ArgumentError("sample must be :varying or :fixed (got $(repr(sample)))")
     )
     complete_xz = vec(all(!isnan, X, dims = 2)) .& vec(all(!isnan, Z, dims = 2))
+    weights === nothing || (complete_xz .&= .!isnan.(weights))
     # Vector{Float64}: modelcols may return a ShiftedArray or contain `missing`
     ys = [
         _model_columns(_build_lhs_for_horizon(h, lhs...), data, groups)[:, 1]
@@ -1286,12 +1315,13 @@ function _lp_estimate_horizons(
         any(r) ||
             throw(ArgumentError("No complete observations available for horizon $h"))
         fe_h = isempty(fe) ? nothing : Tuple(g[r] for g in fe)
+        w_h = weights === nothing ? nothing : weights[r]
         m = _fit_horizon(
             estimator, view(X, r, :), view(Z, r, :), view(y_h, r), n_endogenous,
-            has_intercept, coef_names, fe_h; options...
+            has_intercept, coef_names, fe_h, w_h; options...
         )
-        # Regress drops the rows of fixed-effect singletons unless `drop_singletons =
-        # false`; `rows` must hold the rows the model was fitted on, because cluster
+        # Regress drops the rows with zero weight, and those of fixed-effect singletons
+        # unless `drop_singletons = false`; `rows` must hold the rows the model was fitted on, because cluster
         # columns and the moments of one-standard-deviation responses are read from them.
         # A new vector is assigned: with `sample = :fixed` every element is `common`.
         used = falses(length(r))
@@ -1328,7 +1358,7 @@ end
 
 """
     lp(formula, data; horizon, shock=nothing, sample=:varying, unit=nothing, time=nothing,
-       options...) -> LocalProjection
+       weights=nothing, options...) -> LocalProjection
 
 Estimate OLS local projections from horizon 0 to `horizon`, one regression per horizon.
 
@@ -1370,6 +1400,14 @@ shrinks as `h` grows. With `sample = :fixed`, every horizon uses the rows that a
 available at all horizons `0:horizon`. The per-horizon sample sizes are shown when the
 result is displayed.
 
+`weights = :w` fits every horizon by weighted least squares with the column `w` of
+`data` as observation weights, as `Regress.ols(df, formula; weights = :w)` does. The
+weights must be finite and nonnegative. A `missing` or `NaN` weight makes its row
+unavailable at every horizon, and a zero weight drops the row from the fit. Standard
+errors treat the weights as sampling weights, and rescaling them leaves the estimates
+and standard errors unchanged. With `normalization = UnitStd()`, the shock standard deviation is the
+weighted one (see [`shockstd`](@ref)).
+
 Standard errors use `HC1()` by default and, with `unit`, are clustered by unit
 (`CR1(unit)`). `result + vcov(estimator)` replaces the estimator. Cluster estimators
 name their clusters by column, e.g. `CR1(:id)` or `CR1((:id, :t))`; any column of `data`
@@ -1382,8 +1420,8 @@ per observation, such as `CR1(groups)` with a vector, are an error.
 Other keywords are fit options passed to `Regress.ols(X, y; ...)` at every horizon:
 `fe_tol`, `fe_maxiter`, `drop_singletons`, `dof_add`, `collinearity`, `collinearity_tol`
 and `factorization`, with Regress's meanings and defaults. A keyword Regress does not
-accept is an error, and so are `fe`, `has_intercept`, `coefnames` and `weights`, which
-`lp` sets itself or does not support.
+accept is an error, and so are `fe`, `has_intercept` and `coefnames`, which `lp` sets
+itself.
 
 For instrumental variables, use [`lpiv`](@ref).
 
@@ -1397,17 +1435,17 @@ function lp(
         formula::FormulaTerm, data;
         horizon::Integer, shock::Union{Symbol, Nothing} = nothing, sample::Symbol = :varying,
         unit::Union{Symbol, Nothing} = nothing, time::Union{Symbol, Nothing} = nothing,
-        options...
+        weights::Union{Symbol, Nothing} = nothing, options...
     )
     options = _check_fit_options(options)
-    d = _lp_design(formula, data, horizon, shock, false, unit, time)
+    d = _lp_design(formula, data, horizon, shock, false, unit, time, weights)
     models, rows, h0_identity = _lp_estimate_horizons(
         nothing, d.X, d.Z, 0, d.has_intercept, d.coef_names, d.fe, d.lhs, d.data,
-        d.groups, horizon, sample; options
+        d.groups, horizon, sample; d.weights, options
     )
     result = LocalProjection(
         models, horizon, d.response, d.shock, formula, d.coef_names,
-        h0_identity, sample, unit, time, d.data, rows,
+        h0_identity, sample, unit, time, weights, d.data, rows,
         CovarianceMatrices.estimator(vcov(first(models)))
     )
     return unit === nothing ? result : result + vcov(CR1(unit))
@@ -1518,6 +1556,7 @@ struct LocalProjectionIV{M <: IVMatrixEstimator} <: AbstractLocalProjection
     sample::Symbol              # :varying (per-horizon rows) or :fixed (rows complete at all horizons)
     unit::Union{Symbol, Nothing}  # panel unit identifier column, if any
     time::Union{Symbol, Nothing}  # time column, if any
+    weights::Union{Symbol, Nothing}  # observation weight column, if any
     data::NamedTuple            # input table in time order; cluster columns are read from it
     rows::Vector{BitVector}     # rows of `data` used at each horizon, element h + 1 for horizon h
     vcov_estimator::Any         # covariance estimator as given, with clusters named by column
@@ -1542,6 +1581,7 @@ function Base.show(io::IO, ::MIME"text/plain", lpiv::LocalProjectionIV)
     println(io, "  Sample:       $(lpiv.sample)")
     lpiv.unit === nothing || println(io, "  Unit:         $(lpiv.unit)")
     lpiv.time === nothing || println(io, "  Time:         $(lpiv.time)")
+    lpiv.weights === nothing || println(io, "  Weights:      $(lpiv.weights)")
     println(io, "  Vcov:         $(repr(_vcov_estimator(lpiv)))")
     return println(io, "  Obs (h=0:$(lpiv.horizon)): $(join(nobs(lpiv), ", "))")
 end
@@ -1564,14 +1604,14 @@ function Base.:+(lpiv::LocalProjectionIV, v::VcovSpec)
     return LocalProjectionIV{eltype(models)}(
         models, lpiv.horizon, lpiv.response, lpiv.shock, lpiv.base_formula,
         lpiv.coef_names, lpiv.endogenous_names, lpiv.instrument_names,
-        lpiv.h0_identity, lpiv.sample, lpiv.unit, lpiv.time,
+        lpiv.h0_identity, lpiv.sample, lpiv.unit, lpiv.time, lpiv.weights,
         lpiv.data, lpiv.rows, v.source
     )
 end
 
 """
     lpiv(estimator, formula, data; horizon, shock=nothing, sample=:varying,
-         unit=nothing, time=nothing, options...) -> LocalProjectionIV
+         unit=nothing, time=nothing, weights=nothing, options...) -> LocalProjectionIV
 
 Estimate instrumental-variables local projections from horizon 0 to `horizon` with a
 Regress.jl IV `estimator`: `TSLS()`, `LIML()`, `Fuller(a)` or `KClass(kappa)`.
@@ -1602,10 +1642,12 @@ e.g. `leads(y) ~ (x ~ z) + fe(id)`.
   every horizon), as in [`lp`](@ref)
 - `unit`, `time`: panel unit and time columns, as in [`lp`](@ref); with `unit`, standard
   errors are clustered by unit
+- `weights::Union{Symbol, Nothing}`: column of observation weights, as in [`lp`](@ref);
+  `first_stage` and `weakivtest` use the same weights
 - `options...`: fit options passed to `Regress.iv(estimator, Z, X, y; ...)` at every
   horizon: `fe_tol`, `fe_maxiter`, `drop_singletons` and `dof_add`. A keyword Regress
-  does not accept is an error, and so are `fe`, `has_intercept`, `coefnames`,
-  `n_endogenous` and `weights`.
+  does not accept is an error, and so are `fe`, `has_intercept`, `coefnames` and
+  `n_endogenous`.
 
 # Returns
 `LocalProjectionIV` struct containing IV models for each horizon.
@@ -1642,17 +1684,17 @@ function lpiv(
         estimator::AbstractIVEstimator, formula::FormulaTerm, data;
         horizon::Integer, shock::Union{Symbol, Nothing} = nothing, sample::Symbol = :varying,
         unit::Union{Symbol, Nothing} = nothing, time::Union{Symbol, Nothing} = nothing,
-        options...
+        weights::Union{Symbol, Nothing} = nothing, options...
     )
     options = _check_fit_options(options)
-    d = _lp_design(formula, data, horizon, shock, true, unit, time)
+    d = _lp_design(formula, data, horizon, shock, true, unit, time, weights)
     models, rows, h0_identity = _lp_estimate_horizons(
         estimator, d.X, d.Z, length(d.endo_names), d.has_intercept, d.coef_names, d.fe,
-        d.lhs, d.data, d.groups, horizon, sample; options
+        d.lhs, d.data, d.groups, horizon, sample; d.weights, options
     )
     result = LocalProjectionIV(
         models, horizon, d.response, d.shock, formula, d.coef_names,
-        d.endo_names, d.instr_names, h0_identity, sample, unit, time,
+        d.endo_names, d.instr_names, h0_identity, sample, unit, time, weights,
         d.data, rows, CovarianceMatrices.estimator(vcov(first(models)))
     )
     return unit === nothing ? result : result + vcov(CR1(unit))
@@ -1823,7 +1865,20 @@ the other regressors of the projection, over the rows used at horizon 0, with
 ```
 
 where `n₀` is the number of those rows and `k₀` counts the other coefficients and the
-absorbed fixed-effect levels. When the controls are lags of every variable and the
+absorbed fixed-effect levels.
+
+With `weights` (see [`lp`](@ref)), `ε̂` is the weighted least-squares residual and
+
+```math
+\\hat\\sigma^2 = \\frac{1}{n_0 - k_0} \\sum_t \\tilde w_t \\hat\\varepsilon_t^2,
+\\qquad \\tilde w_t = \\frac{w_t}{\\bar w},
+```
+
+with `w̄` the mean weight over the horizon-0 rows. `σ̂` is then the standard deviation of
+the shock in the population the weights describe. It does not change when the weights
+are rescaled and equals the unweighted formula when every weight is one.
+
+When the controls are lags of every variable and the
 variables ordered before `term`, `ε̂` estimates the recursively identified shock to
 `term` (Plagborg-Møller and Wolf 2021, "Local Projections and VARs Estimate the Same
 Impulse Responses", Econometrica), and `σ̂` is the size of a one-standard-deviation
@@ -1849,10 +1904,12 @@ function _shock_residual(lp::LocalProjectionIV, idx::Int)
 end
 
 # The residual of regressor `idx` on the other regressors at horizon 0, one entry per row
-# used at horizon 0, and its standard deviation. With fixed effects the model matrix is
-# demeaned within them, so the residual absorbs them too; the residual degrees of freedom
-# are those of the horizon-0 regression plus one, for the regressor that is now the
-# dependent variable.
+# used at horizon 0, its standard deviation, and the mean weight `meanweight` over those
+# rows (1 without weights). With fixed effects the model matrix is demeaned within them,
+# so the residual absorbs them too; the residual degrees of freedom are those of the
+# horizon-0 regression plus one, for the regressor that is now the dependent variable.
+# With weights the model matrix is √w ⊙ X, so `residual` is √w_t ε̂_t, the scaled
+# weighted-least-squares residual, and Σ w̃_t ε̂_t² = Σ residual_t² / meanweight.
 function _shock_residual(lp::LocalProjection, idx::Int)
     m = horizonmodel(lp, 0)
     X = modelmatrix(m)
@@ -1865,14 +1922,16 @@ function _shock_residual(lp::LocalProjection, idx::Int)
     others = [j for j in axes(X, 2) if j != idx && m.basis_coef[j]]
     x = X[:, idx]
     residual = isempty(others) ? x : x .- X[:, others] * (X[:, others] \ x)
-    sigma = sqrt(sum(abs2, residual) / (dof_residual(m) + 1))
+    meanweight = lp.weights === nothing ? 1.0 :
+        mean(_rows_column(lp, lp.weights, "weights", lp.rows[1], "at horizon 0"))
+    sigma = sqrt(sum(abs2, residual) / (meanweight * (dof_residual(m) + 1)))
     sigma > 0 || throw(
         ArgumentError(
             "`$(lp.coef_names[idx])` is an exact linear function of the other regressors " *
                 "at horizon 0, so its shock has standard deviation 0"
         )
     )
-    return (; residual, sigma)
+    return (; residual, sigma, meanweight)
 end
 
 # The response path of `term` under `normalization`, its standard errors, and the size of
@@ -1888,18 +1947,20 @@ end
 #
 # Var(β̂_h) is the horizon model's own, with every finite-sample correction of its
 # estimator. Var(σ̂) and Cov(β̂_h, σ̂) come from the contributions of each observation to
-# β̂_h − β_h (the row of (X'X)⁻¹X'û for `term`, on the rows of horizon h) and to σ̂ − σ
-# ((ε̂_t² − mean ε̂²) / (2 σ̂ n₀), on the rows of horizon 0). The two columns are stacked on
+# β̂_h − β_h (the row of (X'WX)⁻¹X'Wû for `term`, on the rows of horizon h, with W = I
+# without weights) and to σ̂ − σ ((w̃_t ε̂_t² − mean w̃ε̂²) / (2 σ̂ n₀), on the rows of
+# horizon 0; see `_shock_residual` for the weighted terms). The two columns are stacked on
 # the union of the two row sets, in time order with zeros where a row is not used, and
 # passed to the covariance estimator of `lp` (`_moment_estimator`), so a HAC, EWC,
 # clustered or Driscoll-Kraay estimator accounts for the dependence between the two.
 function _response_path(lp::AbstractLocalProjection, term::Symbol, ::UnitStd)
     idx = _term_index(lp, term)
-    (; residual, sigma) = _shock_residual(lp, idx)
+    (; residual, sigma, meanweight) = _shock_residual(lp, idx)
     beta = coefpath(lp; term)
     se = stderror(lp; term)
     rows0 = lp.rows[1]
-    shock_part = (abs2.(residual) .- mean(abs2, residual)) ./ (2 * sigma * length(residual))
+    shock_part = (abs2.(residual) .- mean(abs2, residual)) ./
+        (2 * sigma * length(residual) * meanweight)
     se_theta = similar(se)
     for h in 0:lp.horizon
         m = horizonmodel(lp, h)

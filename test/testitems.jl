@@ -1527,7 +1527,6 @@ end
         @test_throws "`$k` is set from the formula" lp(f, df; horizon = 1, (k => v,)...)
     end
     @test_throws "`n_endogenous` is set from the formula" lpiv(TSLS(), fiv, df; horizon = 1, n_endogenous = 2)
-    @test_throws "`weights` is not supported" lp(f, df; horizon = 1, weights = ones(n))
 end
 
 @testitem "Fixed-effect singletons are dropped as in Regress" tags = [:panel, :vcov, :lpiv, :api] begin
@@ -1573,6 +1572,156 @@ end
     @test all(h -> count(riv.rows[h + 1]) == nobs(riv)[h + 1], 0:H)
     @test nobs(lpiv(TSLS(), @formula(leads(y) ~ (x ~ z) + fe(g)), df; horizon = H, drop_singletons = false)) ==
         [n - h for h in 0:H]
+end
+
+@testitem "Observation weights" tags = [:core, :vcov, :lpiv, :api] begin
+    using DataFrames, Regress, CovarianceMatrices, StableRNGs, Random
+    rng = StableRNG(17)
+    n = 120
+    z = randn(rng, n)
+    x = 0.7 .* z .+ randn(rng, n)
+    c = randn(rng, n)
+    y = zeros(n)
+    for t in 2:n
+        y[t] = 0.4 * y[t - 1] + x[t] + 0.5 * c[t] + (1 + abs(c[t])) * randn(rng)
+    end
+    w = 0.2 .+ 2 .* rand(rng, n)
+    df = DataFrame(; t = 1:n, y, x, z, c, w, w7 = 7.3 .* w, one = ones(n), g = repeat(1:12, inner = 10))
+    H = 3
+    f = @formula(leads(y) ~ x + c)
+    at_horizon(h) = DataFrame(
+        yh = y[(1 + h):n], x = x[1:(n - h)], z = z[1:(n - h)], c = c[1:(n - h)],
+        w = w[1:(n - h)], g = df.g[1:(n - h)], t = df.t[1:(n - h)]
+    )
+    r = lp(f, df; horizon = H, weights = :w)
+    @test r.weights === :w
+    @test occursin("Weights:    w", sprint(show, MIME("text/plain"), r))
+    @test !occursin("Weights", sprint(show, MIME("text/plain"), lp(f, df; horizon = H)))
+
+    # Every horizon is the weighted Regress fit on its rows
+    dk = DriscollKraay(Bartlett(2); tis = :t, iis = :g)
+    for h in 0:H
+        fm = Regress.ols(at_horizon(h), @formula(yh ~ x + c); weights = :w, save_cluster = [:g, :t])
+        m = horizonmodel(r, h)
+        @test nobs(m) == nobs(fm) == n - h
+        @test coef(m) ≈ coef(fm)
+        @test stderror(m) ≈ stderror(fm)
+        @test stderror(horizonmodel(r + vcov(CR1(:g)), h)) ≈ stderror(fm + vcov(CR1(:g)))
+        @test stderror(horizonmodel(r + vcov(dk), h)) ≈ stderror(fm + vcov(dk))
+    end
+    @test !(coefpath(r) ≈ coefpath(lp(f, df; horizon = H)))
+
+    # Rescaling the weights changes nothing
+    r7 = lp(f, df; horizon = H, weights = :w7)
+    @test coefpath(r7) ≈ coefpath(r)
+    @test stderror(r7) ≈ stderror(r)
+    @test shockstd(r7) ≈ shockstd(r)
+    for est in (HC1(), CR1(:g), dk)
+        @test summarize(r7 + vcov(est); normalization = UnitStd()).se ≈
+            summarize(r + vcov(est); normalization = UnitStd()).se
+    end
+
+    # Unit weights reproduce the unweighted fit
+    r1, r0 = lp(f, df; horizon = H, weights = :one), lp(f, df; horizon = H)
+    @test shockstd(r1) ≈ shockstd(r0)
+    @test coefpath(r1) ≈ coefpath(r0)
+    @test summarize(r1; normalization = UnitStd()).se ≈ summarize(r0; normalization = UnitStd()).se
+
+    # σ̂² = Σ w̃ ε̂² / (n₀ − k₀), w̃ = w / mean(w), with ε̂ the WLS residual of x on (1, c)
+    wls_residual(v, W, wt) = v .- W * ((sqrt.(wt) .* W) \ (sqrt.(wt) .* v))
+    W0 = [ones(n) c]
+    eps = wls_residual(x, W0, w)
+    wt = w ./ (sum(w) / n)
+    sigma = sqrt(sum(wt .* abs2.(eps)) / (n - 2))
+    @test shockstd(r) ≈ sigma
+
+    # UnitStd under HC0: stack the contributions of each row to β̂_h − β_h,
+    # w_t ẽ_t û_t / Σ w ẽ² (ẽ the WLS residual of x on (1, c) at horizon h), and to σ̂ − σ,
+    # (w̃_t ε̂_t² − mean(w̃ ε̂²)) / (2 σ̂ n₀), and take the sum of squares of σ̂ a + β̂ b
+    psi_sigma = (wt .* abs2.(eps) .- sum(wt .* abs2.(eps)) / n) ./ (2 * sigma * n)
+    s = summarize(r + vcov(HC0()); normalization = UnitStd())
+    @test s.shocksize ≈ sigma
+    for h in 0:H
+        nh = n - h
+        Xh = [ones(nh) x[1:nh] c[1:nh]]
+        wh = w[1:nh]
+        yh = y[(1 + h):n]
+        b = (sqrt.(wh) .* Xh) \ (sqrt.(wh) .* yh)
+        u = yh .- Xh * b
+        et = wls_residual(Xh[:, 2], Xh[:, [1, 3]], wh)
+        g = wh .* et .* u ./ sum(wh .* abs2.(et))
+        theta = sigma .* g .+ b[2] .* psi_sigma[1:nh]
+        v = sum(abs2, theta) + b[2]^2 * sum(abs2, psi_sigma[(nh + 1):n])
+        @test s.se[h + 1] ≈ sqrt(v)
+    end
+
+    # Zero weights drop rows; a missing weight drops its row at every horizon
+    wz = copy(w)
+    wz[[5, 40]] .= 0
+    dfz = copy(df)
+    dfz.wz = wz
+    rz = lp(f, dfz; horizon = H, weights = :wz)
+    @test nobs(rz) == [n - h - 2 for h in 0:H]
+    @test all(h -> !rz.rows[h + 1][5] && !rz.rows[h + 1][40], 0:H)
+    @test all(h -> count(rz.rows[h + 1]) == nobs(rz)[h + 1], 0:H)
+    @test all(isfinite, summarize(rz + vcov(CR1(:g)); normalization = UnitStd()).se)
+    wm = allowmissing(w)
+    wm[10] = missing
+    dfm = copy(df)
+    dfm.wm = wm
+    for sample in (:varying, :fixed)
+        rm = lp(f, dfm; horizon = H, weights = :wm, sample)
+        @test all(h -> !rm.rows[h + 1][10], 0:H)
+        @test nobs(rm) == (sample === :fixed ? fill(n - H - 1, H + 1) : [n - h - 1 for h in 0:H])
+    end
+    dfn = copy(df)
+    dfn.wm = replace(wm, missing => NaN)
+    @test nobs(lp(f, dfn; horizon = H, weights = :wm)) == nobs(lp(f, dfm; horizon = H, weights = :wm))
+
+    # Panel rows in any order give the same result
+    G, T = 6, 30
+    panel = DataFrame(
+        id = repeat(1:G, inner = T), t = repeat(1:T, G), y = randn(rng, G * T),
+        x = randn(rng, G * T), c = randn(rng, G * T), w = 0.5 .+ rand(rng, G * T)
+    )
+    rp = lp(f, panel; horizon = 2, unit = :id, time = :t, weights = :w)
+    rs = lp(f, panel[shuffle(rng, 1:(G * T)), :]; horizon = 2, unit = :id, time = :t, weights = :w)
+    @test coefpath(rs) ≈ coefpath(rp)
+    @test stderror(rs) ≈ stderror(rp)
+    @test shockstd(rs) ≈ shockstd(rp)
+    @test summarize(rs; normalization = UnitStd()).se ≈ summarize(rp; normalization = UnitStd()).se
+
+    # IV: coefficients, standard errors and first-stage diagnostics use the weights
+    fiv = @formula(leads(y) ~ (x ~ z) + c)
+    v = lpiv(TSLS(), fiv, df; horizon = H, weights = :w)
+    v0 = lpiv(TSLS(), fiv, df; horizon = H)
+    @test v.weights === :w
+    @test occursin("Weights:      w", sprint(show, MIME("text/plain"), v))
+    for h in 0:H
+        fi = Regress.iv(TSLS(), at_horizon(h), @formula(yh ~ c + (x ~ z)); weights = :w)
+        m = horizonmodel(v, h)
+        @test coef(m) ≈ coef(fi)
+        @test stderror(m) ≈ stderror(fi)
+        fs, fsf = first_stage(v, h), first_stage(fi)
+        @test fs.F_nonrobust ≈ fsf.F_nonrobust
+        @test fs.F_robust ≈ fsf.F_robust
+        @test !(fs.F_robust ≈ first_stage(v0, h).F_robust)
+        @test weakivtest(v, h).F_eff ≈ weakivtest(fi).F_eff
+    end
+    @test coefpath(lpiv(TSLS(), fiv, df; horizon = H, weights = :w7)) ≈ coefpath(v)
+
+    # Invalid weights
+    @test_throws "weights column `nope` is not in the data" lp(f, df; horizon = 1, weights = :nope)
+    @test_throws TypeError lp(f, df; horizon = 1, weights = w)
+    bad = copy(df)
+    bad.neg = copy(w)
+    bad.neg[3] = -1
+    bad.inf = copy(w)
+    bad.inf[3] = Inf
+    bad.str = string.(w)
+    @test_throws "negative or infinite" lp(f, bad; horizon = 1, weights = :neg)
+    @test_throws "negative or infinite" lpiv(TSLS(), fiv, bad; horizon = 1, weights = :inf)
+    @test_throws "must be numeric" lp(f, bad; horizon = 1, weights = :str)
 end
 
 @testitem "Horizon-indexed model access" tags = [:api, :core] begin
