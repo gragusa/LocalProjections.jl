@@ -1724,6 +1724,88 @@ end
     @test_throws "must be numeric" lp(f, bad; horizon = 1, weights = :str)
 end
 
+@testitem "Estimation-sample subset" tags = [:core, :panel, :lpiv, :api] begin
+    using DataFrames, Regress, CovarianceMatrices, StableRNGs, Random
+    rng = StableRNG(23)
+    n = 120
+    z = randn(rng, n)
+    x = 0.7 .* z .+ randn(rng, n)
+    c = randn(rng, n)
+    y = zeros(n)
+    for t in 2:n
+        y[t] = 0.4 * y[t - 1] + x[t] + 0.5 * c[t] + randn(rng)
+    end
+    df = DataFrame(; t = 1:n, y, x, z, c)
+    H = 3
+    f = @formula(leads(y) ~ x + c)
+    # Non-contiguous mask: two excluded episodes and one `missing`, which counts as false
+    keep = trues(n)
+    keep[20:31] .= false
+    keep[70:84] .= false
+    mask = Vector{Union{Bool, Missing}}(keep)
+    mask[50] = missing
+    keep[50] = false
+    # Leads built on the full series, then the regression rows restricted to the mask
+    at_horizon(h) = DataFrame(
+        yh = y[(1 + h):n], x = x[1:(n - h)], z = z[1:(n - h)], c = c[1:(n - h)],
+        t = df.t[1:(n - h)]
+    )
+
+    r = lp(f, df; horizon = H, subset = mask)
+    for h in 0:H
+        fm = Regress.ols(at_horizon(h), @formula(yh ~ x + c); subset = keep[1:(n - h)])
+        m = horizonmodel(r, h)
+        @test nobs(m) == nobs(fm) == count(keep[1:(n - h)])
+        @test r.rows[h + 1] == [i <= n - h && keep[i] for i in 1:n]
+        @test coef(m) ≈ coef(fm)
+        @test stderror(m) ≈ stderror(fm)
+    end
+    @test lp(f, df; horizon = H, subset = keep).rows == r.rows
+    # Filtering the data first lets leads skip over the removed rows
+    @test !(coefpath(lp(f, df[keep, :]; horizon = H)) ≈ coefpath(r))
+    @test coefpath(lp(f, df; horizon = H, subset = trues(n))) ≈ coefpath(lp(f, df; horizon = H))
+    @test all(isfinite, summarize(r; normalization = UnitStd()).se)
+
+    # With `sample = :fixed`, the common sample lies within the mask
+    rf = lp(f, df; horizon = H, subset = mask, sample = :fixed)
+    common = [i <= n - H && keep[i] for i in 1:n]
+    @test all(==(common), rf.rows)
+    @test nobs(rf) == fill(count(common), H + 1)
+
+    # IV, including the first-stage diagnostics, uses the same rows
+    fiv = @formula(leads(y) ~ (x ~ z) + c)
+    v = lpiv(TSLS(), fiv, df; horizon = H, subset = mask)
+    for h in 0:H
+        fi = Regress.iv(TSLS(), at_horizon(h), @formula(yh ~ c + (x ~ z)); subset = keep[1:(n - h)])
+        m = horizonmodel(v, h)
+        @test coef(m) ≈ coef(fi)
+        @test stderror(m) ≈ stderror(fi)
+        @test first_stage(v, h).F_robust ≈ first_stage(fi).F_robust
+    end
+
+    # Panel rows in any order give the same result; the mask follows the caller's rows
+    G, T = 6, 30
+    panel = DataFrame(
+        id = repeat(1:G, inner = T), t = repeat(1:T, G), y = randn(rng, G * T),
+        x = randn(rng, G * T), c = randn(rng, G * T)
+    )
+    pmask = .!((panel.t .% 4 .== 0) .| ((panel.id .== 2) .& (panel.t .> 20)))
+    rp = lp(f, panel; horizon = 2, unit = :id, time = :t, subset = pmask)
+    perm = shuffle(rng, 1:(G * T))
+    rs = lp(f, panel[perm, :]; horizon = 2, unit = :id, time = :t, subset = pmask[perm])
+    @test rs.rows == rp.rows
+    @test coefpath(rs) ≈ coefpath(rp)
+    @test stderror(rs) ≈ stderror(rp)
+    @test !(coefpath(lp(f, panel; horizon = 2, unit = :id, time = :t)) ≈ coefpath(rp))
+    @test all(h -> !any(rp.rows[h + 1] .& .!pmask), 0:2)
+
+    # Invalid masks
+    @test_throws "data has 120 rows but `subset` has 119 elements" lp(f, df; horizon = 1, subset = keep[2:end])
+    @test_throws "must contain only `true`, `false` or `missing`" lp(f, df; horizon = 1, subset = Int.(keep))
+    @test_throws "No complete observations" lp(f, df; horizon = 1, subset = falses(n))
+    @test_throws "No observations are complete" lp(f, df; horizon = 1, subset = falses(n), sample = :fixed)
+end
+
 @testitem "Horizon-indexed model access" tags = [:api, :core] begin
     using DataFrames, StatsBase, StatsModels
     using StableRNGs

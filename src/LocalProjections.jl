@@ -1004,10 +1004,11 @@ end
 _isunavailable(v) = ismissing(v) || (v isa AbstractFloat && isnan(v))
 
 """
-    _panel_order(tbl, unit, time) -> (Tables.ColumnTable, Vector{UnitRange{Int}})
+    _panel_order(tbl, unit, time) -> (Tables.ColumnTable, Vector{UnitRange{Int}}, perm)
 
-Sort the rows of `tbl` by `unit` and `time` and return the sorted table with the row
-range of each unit. Without `time`, rows keep their order and form a single block.
+Sort the rows of `tbl` by `unit` and `time` and return the sorted table, the row range
+of each unit, and the permutation `perm` such that row `i` of the sorted table is row
+`perm[i]` of `tbl`. Without `time`, rows keep their order and form a single block.
 
 Within a unit, consecutive rows must be consecutive periods of the time grid formed by
 all values of `time` in the data. A repeated `(unit, time)` pair, or a unit that skips a
@@ -1023,7 +1024,7 @@ function _panel_order(tbl, unit, time)
                 "`unit` requires `time`: rows are ordered by time within each unit"
             )
         )
-        return tbl, [1:nrows]
+        return tbl, [1:nrows], Base.OneTo(nrows)
     end
     for (kw, name) in ((:unit, unit), (:time, time))
         name === nothing && continue
@@ -1064,7 +1065,7 @@ function _panel_order(tbl, unit, time)
             )
         )
     end
-    return tbl, groups
+    return tbl, groups, perm
 end
 
 """
@@ -1087,6 +1088,31 @@ function _weight_column(tbl, name::Symbol)
         ArgumentError("weights column `$name` contains negative or infinite values")
     )
     return w
+end
+
+"""
+    _subset_mask(subset, nrows, perm) -> Union{BitVector, Nothing}
+
+The estimation-sample mask `subset`, given in the caller's row order, permuted into the
+panel order of [`_panel_order`](@ref), or `nothing` when `subset` is `nothing`. As in
+Regress, `missing` counts as `false`. `subset` must have one `Bool` or `missing` entry
+per row of the data.
+"""
+_subset_mask(::Nothing, nrows, perm) = nothing
+function _subset_mask(subset::AbstractVector, nrows, perm)
+    Base.require_one_based_indexing(subset)
+    length(subset) == nrows || throw(
+        ArgumentError(
+            "data has $nrows rows but `subset` has $(length(subset)) elements"
+        )
+    )
+    all(x -> x isa Bool || ismissing(x), subset) || throw(
+        ArgumentError(
+            "`subset` must contain only `true`, `false` or `missing` " *
+                "(got eltype $(eltype(subset)))"
+        )
+    )
+    return BitVector(coalesce(subset[i], false) for i in perm)
 end
 
 """
@@ -1116,21 +1142,23 @@ function _select_shock(shock, coef_names, endo_names)
 end
 
 """
-    _lp_design(formula, data, horizon, shock, instrumented::Bool, unit, time, weights)
+    _lp_design(formula, data, horizon, shock, instrumented::Bool, unit, time, weights,
+        subset)
 
 Parse `formula` and build the matrices shared by every horizon of [`lp`](@ref) and
 [`lpiv`](@ref). `instrumented` states whether `(endogenous ~ instruments)` terms are
 required (`lpiv`) or forbidden (`lp`). `unit` and `time` name the panel columns, or are
 `nothing`; see [`_panel_order`](@ref). `weights` names the observation weight column, or
-is `nothing`; see [`_weight_column`](@ref).
+is `nothing`; see [`_weight_column`](@ref). `subset` is the estimation-sample mask in
+the caller's row order, or `nothing`; see [`_subset_mask`](@ref).
 
 Returns a `NamedTuple` with the regressor matrix `X = [exogenous endogenous]`, the
 instrument matrix `Z = [exogenous instruments]` (equal to `X` without instruments),
 coefficient, endogenous and instrument names, the response name, the unwrapped LHS,
 whether the coefficients include `(Intercept)`, the columns named by `fe(column)` terms
 (time-ordered, one vector per fixed effect), the data as a `Tables.ColumnTable` in time
-order, the row range of each unit, the weights in time order (`nothing` without
-`weights`), and the validated shock. With fixed effects the
+order, the row range of each unit, the weights and the subset mask in time order
+(`nothing` without `weights` or `subset`), and the validated shock. With fixed effects the
 intercept is dropped: the fixed effects absorb it.
 
 Rows are never dropped here: leads must be computed on the full table. `missing` in
@@ -1139,7 +1167,7 @@ numeric columns becomes `NaN` and is excluded per horizon by
 """
 function _lp_design(
         formula::FormulaTerm, data, horizon::Integer, shock, instrumented::Bool, unit, time,
-        weights
+        weights, subset
     )
     horizon < 0 && throw(ArgumentError("horizon must be non-negative (got $horizon)"))
     Tables.istable(data) || throw(
@@ -1149,8 +1177,11 @@ function _lp_design(
         )
     )
     all_vars = _extract_all_vars_from_formula(formula)
-    tbl, groups = _panel_order(Tables.columntable(data), unit, time)
+    coltbl = Tables.columntable(data)
+    nrows_data = isempty(coltbl) ? 0 : length(first(coltbl))
+    tbl, groups, perm = _panel_order(coltbl, unit, time)
     w = _weight_column(tbl, weights)
+    mask = _subset_mask(subset, nrows_data, perm)
     tbl = _missing_to_nan(tbl, all_vars)
 
     exo_raw, iv_raw = _split_rhs(formula.rhs)
@@ -1226,7 +1257,7 @@ function _lp_design(
         coef_names, endo_names, instr_names, response, lhs,
         has_intercept = "(Intercept)" in coef_names,
         fe = [tbl[name] for name in fe_names],
-        data = tbl, groups, weights = w,
+        data = tbl, groups, weights = w, subset = mask,
         shock = _select_shock(shock, coef_names, endo_names),
     )
 end
@@ -1266,7 +1297,7 @@ end
 
 """
     _lp_estimate_horizons(estimator, X, Z, n_endogenous, has_intercept, coef_names, fe,
-        lhs, data, groups, horizon, sample; weights, options)
+        lhs, data, groups, horizon, sample; weights, subset, options)
 
 Fit one model per horizon `0:horizon` and return the models, the rows each model was
 fitted on, and the index of the column of `X` that equals the horizon-0 response on the
@@ -1275,7 +1306,9 @@ horizon-0 rows (`nothing` when no column does; see [`_h0_identity`](@ref)): OLS 
 `X`, `Z` and the transformed response at that horizon are all non-`NaN`; with
 `sample = :fixed`, every horizon uses the rows where they are non-`NaN` at all horizons.
 A `NaN` in `weights` (a vector aligned with the rows of `X`, or `nothing`) makes its row
-unavailable at every horizon. Regress then drops the rows with zero weight, and the
+unavailable at every horizon, and so does a `false` in `subset` (a `BitVector` aligned
+with the rows of `X`, or `nothing`); the response is still computed on every row, so
+leads read past the rows `subset` excludes. Regress then drops the rows with zero weight, and the
 rows of fixed-effect singletons unless `options` contains `drop_singletons = false`.
 The response is computed within each block of rows in `groups`. `has_intercept` tells
 Regress whether `X` contains an intercept column; `coef_names` names the columns of `X`.
@@ -1289,13 +1322,15 @@ function _lp_estimate_horizons(
         estimator, X::Matrix{Float64}, Z::Matrix{Float64}, n_endogenous::Int,
         has_intercept::Bool, coef_names::Vector{String}, fe::AbstractVector, lhs, data,
         groups, horizon::Integer, sample::Symbol;
-        weights::Union{Vector{Float64}, Nothing} = nothing, options::NamedTuple = (;)
+        weights::Union{Vector{Float64}, Nothing} = nothing,
+        subset::Union{BitVector, Nothing} = nothing, options::NamedTuple = (;)
     )
     sample in (:varying, :fixed) || throw(
         ArgumentError("sample must be :varying or :fixed (got $(repr(sample)))")
     )
     complete_xz = vec(all(!isnan, X, dims = 2)) .& vec(all(!isnan, Z, dims = 2))
     weights === nothing || (complete_xz .&= .!isnan.(weights))
+    subset === nothing || (complete_xz .&= subset)
     # Vector{Float64}: modelcols may return a ShiftedArray or contain `missing`
     ys = [
         _model_columns(_build_lhs_for_horizon(h, lhs...), data, groups)[:, 1]
@@ -1358,7 +1393,7 @@ end
 
 """
     lp(formula, data; horizon, shock=nothing, sample=:varying, unit=nothing, time=nothing,
-       weights=nothing, options...) -> LocalProjection
+       weights=nothing, subset=nothing, options...) -> LocalProjection
 
 Estimate OLS local projections from horizon 0 to `horizon`, one regression per horizon.
 
@@ -1408,6 +1443,15 @@ errors treat the weights as sampling weights, and rescaling them leaves the esti
 and standard errors unchanged. With `normalization = UnitStd()`, the shock standard deviation is the
 weighted one (see [`shockstd`](@ref)).
 
+`subset` restricts the estimation sample: a vector with one entry per row of `data`, in
+the order of `data`, where `true` keeps the row as an observation `t` and `false` or
+`missing` excludes it at every horizon, as in `Regress.ols(df, formula; subset)`. Leads,
+lags, `cumul` and `anchor` are still computed on all rows, so the response of an
+included period `t` at horizon `h` is read from `t + h` even when that period is
+excluded. Filtering `data` first is different: the removed rows are gone, and in a
+single series the leads of the remaining rows would then skip over them. With
+`sample = :fixed`, the common sample is taken within `subset`.
+
 Standard errors use `HC1()` by default and, with `unit`, are clustered by unit
 (`CR1(unit)`). `result + vcov(estimator)` replaces the estimator. Cluster estimators
 name their clusters by column, e.g. `CR1(:id)` or `CR1((:id, :t))`; any column of `data`
@@ -1435,13 +1479,14 @@ function lp(
         formula::FormulaTerm, data;
         horizon::Integer, shock::Union{Symbol, Nothing} = nothing, sample::Symbol = :varying,
         unit::Union{Symbol, Nothing} = nothing, time::Union{Symbol, Nothing} = nothing,
-        weights::Union{Symbol, Nothing} = nothing, options...
+        weights::Union{Symbol, Nothing} = nothing,
+        subset::Union{AbstractVector, Nothing} = nothing, options...
     )
     options = _check_fit_options(options)
-    d = _lp_design(formula, data, horizon, shock, false, unit, time, weights)
+    d = _lp_design(formula, data, horizon, shock, false, unit, time, weights, subset)
     models, rows, h0_identity = _lp_estimate_horizons(
         nothing, d.X, d.Z, 0, d.has_intercept, d.coef_names, d.fe, d.lhs, d.data,
-        d.groups, horizon, sample; d.weights, options
+        d.groups, horizon, sample; d.weights, d.subset, options
     )
     result = LocalProjection(
         models, horizon, d.response, d.shock, formula, d.coef_names,
@@ -1611,7 +1656,8 @@ end
 
 """
     lpiv(estimator, formula, data; horizon, shock=nothing, sample=:varying,
-         unit=nothing, time=nothing, weights=nothing, options...) -> LocalProjectionIV
+         unit=nothing, time=nothing, weights=nothing, subset=nothing,
+         options...) -> LocalProjectionIV
 
 Estimate instrumental-variables local projections from horizon 0 to `horizon` with a
 Regress.jl IV `estimator`: `TSLS()`, `LIML()`, `Fuller(a)` or `KClass(kappa)`.
@@ -1644,6 +1690,8 @@ e.g. `leads(y) ~ (x ~ z) + fe(id)`.
   errors are clustered by unit
 - `weights::Union{Symbol, Nothing}`: column of observation weights, as in [`lp`](@ref);
   `first_stage` and `weakivtest` use the same weights
+- `subset::Union{AbstractVector, Nothing}`: estimation-sample mask, one entry per row of
+  `data`, as in [`lp`](@ref); `first_stage` and `weakivtest` use the same rows
 - `options...`: fit options passed to `Regress.iv(estimator, Z, X, y; ...)` at every
   horizon: `fe_tol`, `fe_maxiter`, `drop_singletons` and `dof_add`. A keyword Regress
   does not accept is an error, and so are `fe`, `has_intercept`, `coefnames` and
@@ -1684,13 +1732,14 @@ function lpiv(
         estimator::AbstractIVEstimator, formula::FormulaTerm, data;
         horizon::Integer, shock::Union{Symbol, Nothing} = nothing, sample::Symbol = :varying,
         unit::Union{Symbol, Nothing} = nothing, time::Union{Symbol, Nothing} = nothing,
-        weights::Union{Symbol, Nothing} = nothing, options...
+        weights::Union{Symbol, Nothing} = nothing,
+        subset::Union{AbstractVector, Nothing} = nothing, options...
     )
     options = _check_fit_options(options)
-    d = _lp_design(formula, data, horizon, shock, true, unit, time, weights)
+    d = _lp_design(formula, data, horizon, shock, true, unit, time, weights, subset)
     models, rows, h0_identity = _lp_estimate_horizons(
         estimator, d.X, d.Z, length(d.endo_names), d.has_intercept, d.coef_names, d.fe,
-        d.lhs, d.data, d.groups, horizon, sample; d.weights, options
+        d.lhs, d.data, d.groups, horizon, sample; d.weights, d.subset, options
     )
     result = LocalProjectionIV(
         models, horizon, d.response, d.shock, formula, d.coef_names,
