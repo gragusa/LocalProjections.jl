@@ -854,7 +854,7 @@ end
 
 @testitem "weakivtest for lpiv" tags = [:lpiv, :weakiv, :iv] begin
     using LocalProjections
-    using Regress: WeakIVTestResult
+    using Regress: WeakIVTestResult, coef
     using DataFrames, StableRNGs, StatsModels
 
     rng = StableRNG(4433222)
@@ -892,6 +892,32 @@ end
     # Test keyword forwarding
     r_ols = weakivtest(result, 0; benchmark = :ols)
     @test r_ols.F_eff ≈ r0.F_eff  # F-stats are the same regardless of benchmark
+    r_tol = weakivtest(result, 2; tol = 1.0e-4)
+    @test r_tol isa WeakIVTestResult
+    @test r_tol.F_eff == weakivtest(result, 2).F_eff
+
+    # Any Integer horizon selects the same horizon as the Int call
+    w32, w = weakivtest(result, Int32(2)), weakivtest(result, 2)
+    for name in fieldnames(typeof(w))
+        @test isequal(getfield(w32, name), getfield(w, name))
+    end
+    fs32, fs = first_stage(result, Int32(2)), first_stage(result, 2)
+    for name in fieldnames(typeof(fs))
+        name === :models && continue
+        @test getfield(fs32, name) == getfield(fs, name)
+    end
+    @test coef.(fs32.models) == coef.(fs.models)
+end
+
+@testitem "cumul, leads and anchor accept any Integer horizon" tags = [:api, :formula] begin
+    using LocalProjections
+    using StatsModels: term
+
+    y, z = term(:y), term(:z)
+    @test cumul(y, Int32(3)).horizon === 3
+    @test leads(y, UInt8(3)).horizon === 3
+    @test anchor(y, z, Int16(3)).horizon === 3
+    @test cumul(y, Int32(3)).horizon === cumul(y, 3).horizon
 end
 
 @testitem "lpiv with lags() exogenous controls" tags = [:lpiv, :iv, :lags] begin
@@ -1468,6 +1494,85 @@ end
     dm.g = copy(dm.id)
     dm.g[3] = missing
     @test_throws "fixed effect column `g` contains missing or NaN values" pf(@formula(leads(y) ~ x + fe(g)), dm)
+end
+
+@testitem "Fit options reach every horizon" tags = [:core, :lpiv, :api] begin
+    using DataFrames, Regress, StableRNGs
+    rng = StableRNG(11)
+    n = 80
+    df = DataFrame(y = randn(rng, n), x = randn(rng, n), z = randn(rng, n))
+    H = 3
+    f, fiv = @formula(leads(y) ~ x), @formula(leads(y) ~ (x ~ z))
+
+    r0 = lp(f, df; horizon = H)
+    r1 = lp(f, df; horizon = H, dof_add = 1)
+    v0 = lpiv(TSLS(), fiv, df; horizon = H)
+    v1 = lpiv(TSLS(), fiv, df; horizon = H, dof_add = 2)
+    for h in 0:H
+        @test dof_residual(horizonmodel(r1, h)) == dof_residual(horizonmodel(r0, h)) - 1
+        @test dof_residual(horizonmodel(v1, h)) == dof_residual(horizonmodel(v0, h)) - 2
+        @test coef(horizonmodel(r1, h)) == coef(horizonmodel(r0, h))
+    end
+    @test all(stderror(r1) .> stderror(r0))
+
+    rq = lp(f, df; horizon = H, factorization = :qr, collinearity = :qr, collinearity_tol = 1e-10)
+    @test all(h -> coef(horizonmodel(rq, h)) ≈ coef(horizonmodel(r0, h)), 0:H)
+    @test lp(f, df; horizon = 1, fe_tol = 1e-10, fe_maxiter = 100) isa LocalProjection
+    @test lpiv(TSLS(), fiv, df; horizon = 1, fe_tol = 1e-10, fe_maxiter = 100) isa LocalProjectionIV
+
+    # Keywords Regress does not accept fail with Regress's own error
+    @test_throws MethodError lp(f, df; horizon = 1, dof_ad = 1)
+    @test_throws MethodError lpiv(TSLS(), fiv, df; horizon = 1, collinearity = :qr)
+    for (k, v) in ((:fe, nothing), (:has_intercept, false), (:coefnames, ["a", "b"]))
+        @test_throws "`$k` is set from the formula" lp(f, df; horizon = 1, (k => v,)...)
+    end
+    @test_throws "`n_endogenous` is set from the formula" lpiv(TSLS(), fiv, df; horizon = 1, n_endogenous = 2)
+    @test_throws "`weights` is not supported" lp(f, df; horizon = 1, weights = ones(n))
+end
+
+@testitem "Fixed-effect singletons are dropped as in Regress" tags = [:panel, :vcov, :lpiv, :api] begin
+    using DataFrames, Regress, CovarianceMatrices, StableRNGs
+    rng = StableRNG(5)
+    n = 41
+    # Group 3 has one observation, in the middle of the series
+    df = DataFrame(
+        t = 1:n, y = randn(rng, n), x = randn(rng, n), z = randn(rng, n),
+        g = [fill(1, 20); 3; fill(2, 20)]
+    )
+    H = 2
+    f = @formula(leads(y) ~ x + fe(g))
+    at_horizon(h) = DataFrame(yh = df.y[(1 + h):n], x = df.x[1:(n - h)], g = df.g[1:(n - h)])
+
+    for (kw, drop) in (((;), true), ((; drop_singletons = false), false))
+        r = lp(f, df; horizon = H, kw...)
+        for h in 0:H
+            fm = Regress.ols(at_horizon(h), @formula(yh ~ x + fe(g)); drop_singletons = drop)
+            m = horizonmodel(r, h)
+            @test nobs(m) == nobs(fm) == n - h - drop
+            @test count(r.rows[h + 1]) == nobs(m)
+            @test r.rows[h + 1][21] == !drop
+            @test coef(m) ≈ coef(fm)
+            @test stderror(m) ≈ stderror(fm)
+            @test stderror(horizonmodel(r + vcov(CR1(:g)), h)) ≈ stderror(fm + vcov(CR1(:g)))
+        end
+        for est in (HC1(), CR1(:g), DriscollKraay(Bartlett(2); tis = :t, iis = :g))
+            s = summarize(r + vcov(est); normalization = UnitStd())
+            @test all(isfinite, s.se)
+        end
+    end
+    # A singleton is fitted exactly, so dropping it leaves the coefficients unchanged
+    @test coefpath(lp(f, df; horizon = H)) ≈ coefpath(lp(f, df; horizon = H, drop_singletons = false))
+
+    rf = lp(f, df; horizon = H, sample = :fixed)
+    @test allequal(rf.rows)
+    @test !rf.rows[1][21]
+    @test count(rf.rows[1]) == n - H - 1
+
+    riv = lpiv(TSLS(), @formula(leads(y) ~ (x ~ z) + fe(g)), df; horizon = H)
+    @test nobs(riv) == [n - h - 1 for h in 0:H]
+    @test all(h -> count(riv.rows[h + 1]) == nobs(riv)[h + 1], 0:H)
+    @test nobs(lpiv(TSLS(), @formula(leads(y) ~ (x ~ z) + fe(g)), df; horizon = H, drop_singletons = false)) ==
+        [n - h for h in 0:H]
 end
 
 @testitem "Horizon-indexed model access" tags = [:api, :core] begin

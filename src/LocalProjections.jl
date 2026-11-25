@@ -173,7 +173,7 @@ Create cumulative sum term. Used in formulas like:
 - `@formula(cumul(log(y)) ~ x)` - supports nested transformations
 """
 cumul(t::T) where {T <: AbstractTerm} = CumulTerm{T}(t, nothing)
-cumul(t::T, h::Int) where {T <: AbstractTerm} = CumulTerm{T}(t, h)
+cumul(t::T, h::Integer) where {T <: AbstractTerm} = CumulTerm{T}(t, h)
 
 # termvars: Extract variables from cumul() for schema creation
 StatsModels.termvars(t::FunctionTerm{typeof(cumul)}) = _termvars_unary(t)
@@ -252,7 +252,7 @@ ShiftedArrays' `lead(y, h)` and `lag(x, p)` (also exported) are single shifts pa
 with `missing`; `leads` pads with `NaN` and returns `Float64`.
 """
 leads(t::T) where {T <: AbstractTerm} = LeadTerm{T}(t, nothing)
-leads(t::T, h::Int) where {T <: AbstractTerm} = LeadTerm{T}(t, h)
+leads(t::T, h::Integer) where {T <: AbstractTerm} = LeadTerm{T}(t, h)
 
 # termvars: Extract variables from leads() for schema creation
 StatsModels.termvars(t::FunctionTerm{typeof(leads)}) = _termvars_unary(t)
@@ -335,7 +335,7 @@ At h=2: returns y_{t+2} - z_t, etc.
 function anchor(response::T, anchor_var::S) where {T <: AbstractTerm, S <: AbstractTerm}
     return AnchorTerm{T, S}(response, anchor_var, nothing)
 end
-function anchor(response::T, anchor_var::S, h::Int) where {
+function anchor(response::T, anchor_var::S, h::Integer) where {
         T <: AbstractTerm, S <: AbstractTerm,
     }
     return AnchorTerm{T, S}(response, anchor_var, h)
@@ -1206,30 +1206,54 @@ end
 # first-stage regressions of `first_stage`/`weakivtest`. `coefnames` names the columns of
 # `X`, so `coefnames(horizonmodel(lp, h)) == coefnames(lp)`. `fe` is `nothing` or a tuple
 # of group vectors aligned with the rows of `X`.
-function _fit_horizon(::Nothing, X, Z, y, n_endogenous, has_intercept, coefnames, fe)
-    return ols(X, y; has_intercept, coefnames, fe)
+# `options` are fit options given to `lp`/`lpiv`, passed to Regress unchanged so that an
+# unknown or unsupported one fails with Regress's own error.
+function _fit_horizon(
+        ::Nothing, X, Z, y, n_endogenous, has_intercept, coefnames, fe; options...
+    )
+    return ols(X, y; has_intercept, coefnames, fe, options...)
 end
-function _fit_horizon(estimator, X, Z, y, n_endogenous, has_intercept, coefnames, fe)
+function _fit_horizon(
+        estimator, X, Z, y, n_endogenous, has_intercept, coefnames, fe; options...
+    )
     return iv(
         estimator, collect(Z), collect(X), collect(y);
-        has_intercept, n_endogenous, coefnames, fe
+        has_intercept, n_endogenous, coefnames, fe, options...
     )
+end
+
+# Keywords of Regress's matrix fits that `lp`/`lpiv` set from the formula and data, or
+# that would need slicing to each horizon's rows.
+const _RESERVED_FIT_OPTIONS = (:fe, :has_intercept, :coefnames, :n_endogenous, :weights)
+
+function _check_fit_options(options)
+    for k in keys(options)
+        k in _RESERVED_FIT_OPTIONS && throw(
+            ArgumentError(
+                k === :weights ?
+                    "`weights` is not supported: each horizon uses its own rows" :
+                    "`$k` is set from the formula and cannot be passed as a fit option"
+            )
+        )
+    end
+    return NamedTuple(options)
 end
 
 """
     _lp_estimate_horizons(estimator, X, Z, n_endogenous, has_intercept, coef_names, fe,
-        lhs, data, groups, horizon, sample)
+        lhs, data, groups, horizon, sample; options)
 
-Fit one model per horizon `0:horizon` and return the models, the row mask of each
-horizon, and the index of the column of `X` that equals the horizon-0 response on the
+Fit one model per horizon `0:horizon` and return the models, the rows each model was
+fitted on, and the index of the column of `X` that equals the horizon-0 response on the
 horizon-0 rows (`nothing` when no column does; see [`_h0_identity`](@ref)): OLS when `estimator === nothing`, otherwise
 `Regress.iv(estimator, ...)`. With `sample = :varying`, each horizon uses the rows where
 `X`, `Z` and the transformed response at that horizon are all non-`NaN`; with
 `sample = :fixed`, every horizon uses the rows where they are non-`NaN` at all horizons.
-The response is computed within each block of rows in `groups`. `has_intercept` tells
+Regress then drops the rows of fixed-effect singletons unless `options` contains
+`drop_singletons = false`. The response is computed within each block of rows in `groups`. `has_intercept` tells
 Regress whether `X` contains an intercept column; `coef_names` names the columns of `X`.
 `fe` holds one group vector per absorbed fixed effect, aligned with the rows of `X`; each
-horizon absorbs them on its own rows.
+horizon absorbs them on its own rows. `options` are passed to every horizon's fit.
 
 `X` and `Z` are typed `Matrix{Float64}` so the loop infers concretely despite the
 abstract return types of StatsModels.
@@ -1237,7 +1261,7 @@ abstract return types of StatsModels.
 function _lp_estimate_horizons(
         estimator, X::Matrix{Float64}, Z::Matrix{Float64}, n_endogenous::Int,
         has_intercept::Bool, coef_names::Vector{String}, fe::AbstractVector, lhs, data,
-        groups, horizon::Integer, sample::Symbol
+        groups, horizon::Integer, sample::Symbol; options::NamedTuple = (;)
     )
     sample in (:varying, :fixed) || throw(
         ArgumentError("sample must be :varying or :fixed (got $(repr(sample)))")
@@ -1262,10 +1286,18 @@ function _lp_estimate_horizons(
         any(r) ||
             throw(ArgumentError("No complete observations available for horizon $h"))
         fe_h = isempty(fe) ? nothing : Tuple(g[r] for g in fe)
-        return _fit_horizon(
+        m = _fit_horizon(
             estimator, view(X, r, :), view(Z, r, :), view(y_h, r), n_endogenous,
-            has_intercept, coef_names, fe_h
+            has_intercept, coef_names, fe_h; options...
         )
+        # Regress drops the rows of fixed-effect singletons unless `drop_singletons =
+        # false`; `rows` must hold the rows the model was fitted on, because cluster
+        # columns and the moments of one-standard-deviation responses are read from them.
+        # A new vector is assigned: with `sample = :fixed` every element is `common`.
+        used = falses(length(r))
+        used[Regress.esample(m, findall(r))] .= true
+        rows[h + 1] = used
+        return m
     end
 
     first_model = _estimate_horizon(0)
@@ -1295,8 +1327,8 @@ function _h0_identity(X::Matrix{Float64}, coef_names::Vector{String}, y0, rows0)
 end
 
 """
-    lp(formula, data; horizon, shock=nothing, sample=:varying, unit=nothing, time=nothing)
-        -> LocalProjection
+    lp(formula, data; horizon, shock=nothing, sample=:varying, unit=nothing, time=nothing,
+       options...) -> LocalProjection
 
 Estimate OLS local projections from horizon 0 to `horizon`, one regression per horizon.
 
@@ -1318,8 +1350,11 @@ Fixed effects are absorbed with `fe(column)` terms, e.g. `leads(y) ~ x + fe(id)`
 `leads(y) ~ x + fe(id) + fe(t)`: each horizon demeans the response and the regressors on
 the groups among its own rows, the model has no intercept, and the absorbed levels enter
 the degrees of freedom and the small-sample factor of clustered standard errors (a fixed
-effect nested in the cluster counts once). Singleton groups are kept. A fixed-effect
-column must not contain `missing` or `NaN`. Alternatively, a categorical control
+effect nested in the cluster counts once). As in Regress, each horizon drops the rows of
+groups with a single observation among its rows; `drop_singletons = false` keeps them.
+A singleton is fitted exactly, so dropping it leaves the coefficients unchanged and
+changes the observation count, the degrees of freedom and the standard errors. A
+fixed-effect column must not contain `missing` or `NaN`. Alternatively, a categorical control
 (`leads(y) ~ x + id` with `id` a string or `CategoricalArray` column) estimates one
 dummy per unit; the shock coefficient is the same.
 
@@ -1344,6 +1379,12 @@ standard errors name the time and unit columns the same way, e.g.
 some horizon still counts in the distance between periods. Estimators that hold one value
 per observation, such as `CR1(groups)` with a vector, are an error.
 
+Other keywords are fit options passed to `Regress.ols(X, y; ...)` at every horizon:
+`fe_tol`, `fe_maxiter`, `drop_singletons`, `dof_add`, `collinearity`, `collinearity_tol`
+and `factorization`, with Regress's meanings and defaults. A keyword Regress does not
+accept is an error, and so are `fe`, `has_intercept`, `coefnames` and `weights`, which
+`lp` sets itself or does not support.
+
 For instrumental variables, use [`lpiv`](@ref).
 
 # Example
@@ -1355,12 +1396,14 @@ coefpath(result)            # path of `x`
 function lp(
         formula::FormulaTerm, data;
         horizon::Integer, shock::Union{Symbol, Nothing} = nothing, sample::Symbol = :varying,
-        unit::Union{Symbol, Nothing} = nothing, time::Union{Symbol, Nothing} = nothing
+        unit::Union{Symbol, Nothing} = nothing, time::Union{Symbol, Nothing} = nothing,
+        options...
     )
+    options = _check_fit_options(options)
     d = _lp_design(formula, data, horizon, shock, false, unit, time)
     models, rows, h0_identity = _lp_estimate_horizons(
         nothing, d.X, d.Z, 0, d.has_intercept, d.coef_names, d.fe, d.lhs, d.data,
-        d.groups, horizon, sample
+        d.groups, horizon, sample; options
     )
     result = LocalProjection(
         models, horizon, d.response, d.shock, formula, d.coef_names,
@@ -1528,7 +1571,7 @@ end
 
 """
     lpiv(estimator, formula, data; horizon, shock=nothing, sample=:varying,
-         unit=nothing, time=nothing) -> LocalProjectionIV
+         unit=nothing, time=nothing, options...) -> LocalProjectionIV
 
 Estimate instrumental-variables local projections from horizon 0 to `horizon` with a
 Regress.jl IV `estimator`: `TSLS()`, `LIML()`, `Fuller(a)` or `KClass(kappa)`.
@@ -1559,6 +1602,10 @@ e.g. `leads(y) ~ (x ~ z) + fe(id)`.
   every horizon), as in [`lp`](@ref)
 - `unit`, `time`: panel unit and time columns, as in [`lp`](@ref); with `unit`, standard
   errors are clustered by unit
+- `options...`: fit options passed to `Regress.iv(estimator, Z, X, y; ...)` at every
+  horizon: `fe_tol`, `fe_maxiter`, `drop_singletons` and `dof_add`. A keyword Regress
+  does not accept is an error, and so are `fe`, `has_intercept`, `coefnames`,
+  `n_endogenous` and `weights`.
 
 # Returns
 `LocalProjectionIV` struct containing IV models for each horizon.
@@ -1594,12 +1641,14 @@ println("First-stage coefs: ", coef(fs[1]))
 function lpiv(
         estimator::AbstractIVEstimator, formula::FormulaTerm, data;
         horizon::Integer, shock::Union{Symbol, Nothing} = nothing, sample::Symbol = :varying,
-        unit::Union{Symbol, Nothing} = nothing, time::Union{Symbol, Nothing} = nothing
+        unit::Union{Symbol, Nothing} = nothing, time::Union{Symbol, Nothing} = nothing,
+        options...
     )
+    options = _check_fit_options(options)
     d = _lp_design(formula, data, horizon, shock, true, unit, time)
     models, rows, h0_identity = _lp_estimate_horizons(
         estimator, d.X, d.Z, length(d.endo_names), d.has_intercept, d.coef_names, d.fe,
-        d.lhs, d.data, d.groups, horizon, sample
+        d.lhs, d.data, d.groups, horizon, sample; options
     )
     result = LocalProjectionIV(
         models, horizon, d.response, d.shock, formula, d.coef_names,
@@ -1622,7 +1671,7 @@ function Regress.first_stage(lpiv::LocalProjectionIV)
 end
 
 """
-    first_stage(lpiv::LocalProjectionIV, h::Int) -> Regress.FirstStageIV
+    first_stage(lpiv::LocalProjectionIV, h::Integer) -> Regress.FirstStageIV
 
 Return first-stage regressions and diagnostics for horizon `h` (0-indexed). The
 first-stage models are named by the exogenous regressors and the instruments of the
@@ -1637,7 +1686,7 @@ fs.F_nonrobust        # non-robust F
 fs.F_robust           # robust F using the model's current vcov
 ```
 """
-function Regress.first_stage(lpiv::LocalProjectionIV, h::Int)
+function Regress.first_stage(lpiv::LocalProjectionIV, h::Integer)
     return Regress.first_stage(
         horizonmodel(lpiv, h); instrument_names = lpiv.instrument_names
     )
@@ -1648,7 +1697,7 @@ end
 # ============================================================================
 
 """
-    weakivtest(lpiv::LocalProjectionIV, h::Int; kwargs...) -> Regress.WeakIVTestResult
+    weakivtest(lpiv::LocalProjectionIV, h::Integer; kwargs...) -> Regress.WeakIVTestResult
 
 Montiel-Olea-Pflueger robust weak instrument test for horizon `h` (0-indexed).
 
@@ -1658,16 +1707,19 @@ exogenous regressor entered at `t`), the horizon-0 coefficients are exact (see
 throws an `ArgumentError`. `first_stage(lpiv, 0)` remains available.
 
 # Keyword Arguments
-- `level::Real=0.05`: Confidence level alpha
-- `eps::Real=0.001`: Convergence tolerance for bias optimization
-- `benchmark::Symbol=:nagar`: Bias benchmark (`:nagar` or `:ols`)
+- `level::Real=0.05`: significance level (alpha) of the test. This is not a coverage
+  probability as in `summarize(lp; level)` or `confint(m; level)`.
+- `tol::Real=0.001`: convergence tolerance for the bias optimization
+- `benchmark::Symbol=:nagar`: bias benchmark (`:nagar` or `:ols`)
+
+The keywords are passed to `Regress.weakivtest` on `horizonmodel(lpiv, h)`.
 
 # Returns
 A `Regress.WeakIVTestResult` containing effective F, robust F, critical values, etc.
 
 See also: [`lpiv`](@ref), [`first_stage`](@ref)
 """
-function Regress.weakivtest(lpiv::LocalProjectionIV, h::Int; kwargs...)
+function Regress.weakivtest(lpiv::LocalProjectionIV, h::Integer; kwargs...)
     m = horizonmodel(lpiv, h)
     if h == 0 && lpiv.h0_identity !== nothing
         regressor = lpiv.coef_names[lpiv.h0_identity]
