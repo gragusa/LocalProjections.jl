@@ -1806,6 +1806,78 @@ end
     @test_throws "No observations are complete" lp(f, df; horizon = 1, subset = falses(n), sample = :fixed)
 end
 
+@testitem "Contrasts set the coding of formula variables" tags = [:core, :lpiv, :api] begin
+    using DataFrames, StatsModels, StableRNGs
+    using Regress: coef
+    rng = StableRNG(31)
+    n = 144
+    month = repeat(1:12, n ÷ 12)
+    q = (month .- 1) .÷ 3 .+ 1
+    z = randn(rng, n)
+    x = 0.6 .* z .+ 0.3 .* q .+ randn(rng, n)
+    y = zeros(n)
+    for t in 2:n
+        y[t] = 0.3 * y[t - 1] + x[t] + 0.2 * month[t] / 12 + randn(rng)
+    end
+    df = DataFrame(; y, x, z, month, q)
+    for m in 2:12
+        df[!, Symbol("m$m")] = Float64.(month .== m)
+    end
+    for k in 2:4
+        df[!, Symbol("q$k")] = Float64.(q .== k)
+    end
+    H = 3
+
+    # Coding an integer column as categorical equals explicit dummies
+    r = lp(@formula(leads(y) ~ x + month), df; horizon = H, contrasts = Dict(:month => DummyCoding()))
+    re = lp(
+        @formula(leads(y) ~ x + m2 + m3 + m4 + m5 + m6 + m7 + m8 + m9 + m10 + m11 + m12), df;
+        horizon = H
+    )
+    @test coefpath(r) ≈ coefpath(re)
+    @test stderror(r) ≈ stderror(re)
+    @test "month: 2" in coefnames(horizonmodel(r, 0))
+    for h in 0:H
+        @test coef(horizonmodel(r, h)) ≈ coef(horizonmodel(re, h))
+    end
+    # Without the hint the column is continuous: one coefficient
+    @test "month" in coefnames(horizonmodel(lp(@formula(leads(y) ~ x + month), df; horizon = 0), 0))
+
+    # Changing the base level changes the control's coefficient names, not the shock path
+    r12 = lp(@formula(leads(y) ~ x + month), df; horizon = H, contrasts = Dict(:month => DummyCoding(base = 12)))
+    @test "month: 1" in coefnames(horizonmodel(r12, 0))
+    @test !("month: 12" in coefnames(horizonmodel(r12, 0)))
+    @test coefpath(r12) ≈ coefpath(r)
+    @test stderror(r12) ≈ stderror(r)
+
+    # A categorical instrument in lpiv equals explicit dummy instruments
+    v = lpiv(TSLS(), @formula(leads(y) ~ (x ~ z + q)), df; horizon = H, contrasts = Dict(:q => DummyCoding()))
+    ve = lpiv(TSLS(), @formula(leads(y) ~ (x ~ z + q2 + q3 + q4)), df; horizon = H)
+    @test coefpath(v) ≈ coefpath(ve)
+    @test stderror(v) ≈ stderror(ve)
+    @test first_stage(v, 1).F_robust ≈ first_stage(ve, 1).F_robust
+    @test !(coefpath(v) ≈ coefpath(lpiv(TSLS(), @formula(leads(y) ~ (x ~ z + q)), df; horizon = H)))
+
+    # A hinted column with missing or NaN is an error, not a category
+    dm = copy(df)
+    dm.month = allowmissing(dm.month)
+    dm.month[7] = missing
+    @test_throws "coded as categorical by `contrasts`, contains missing or NaN" lp(
+        @formula(leads(y) ~ x + month), dm; horizon = 1, contrasts = Dict(:month => DummyCoding())
+    )
+    dn = copy(df)
+    dn.month = Float64.(dn.month)
+    dn.month[7] = NaN
+    @test_throws "coded as categorical by `contrasts`, contains missing or NaN" lpiv(
+        TSLS(), @formula(leads(y) ~ (x ~ z) + month), dn; horizon = 1,
+        contrasts = Dict(:month => DummyCoding())
+    )
+    # A key that is not a variable of the formula is an error
+    @test_throws "contrasts given for `mnth`, which is not a variable of the formula" lp(
+        @formula(leads(y) ~ x + month), df; horizon = 1, contrasts = Dict(:mnth => DummyCoding())
+    )
+end
+
 @testitem "Horizon-indexed model access" tags = [:api, :core] begin
     using DataFrames, StatsBase, StatsModels
     using StableRNGs

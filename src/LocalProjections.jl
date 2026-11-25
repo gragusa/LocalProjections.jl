@@ -974,19 +974,30 @@ function _term_columns(terms, data, groups, nrows::Integer)
 end
 
 """
-    _missing_to_nan(tbl, vars) -> Tables.ColumnTable
+    _missing_to_nan(tbl, vars, categorical = ()) -> Tables.ColumnTable
 
 Copy of `tbl` in which every numeric column among `vars` that admits `missing` is a
 `Float64` column with `NaN` in place of `missing`. StatsModels cannot build model
 columns that contain `missing`, while `NaN` rows are excluded per horizon by
 [`_lp_estimate_horizons`](@ref).
 
-Categorical (non-numeric) columns must not contain `missing`: their model columns
-have no `NaN` to mark the row as unavailable.
+Categorical columns, the non-numeric ones and those named in `categorical` (the keys of
+`contrasts`), must not contain `missing`, and those named in `categorical` must not
+contain `NaN`: their model columns have no `NaN` to mark the row as unavailable, and a
+`NaN` would become a category of its own.
 """
-function _missing_to_nan(tbl, vars)
+function _missing_to_nan(tbl, vars, categorical = ())
     cols = map(keys(tbl), values(tbl)) do name, col
         name in vars || return col
+        if name in categorical
+            any(_isunavailable, col) && throw(
+                ArgumentError(
+                    "variable `$name`, coded as categorical by `contrasts`, contains " *
+                        "missing or NaN values; remove or recode them before estimation"
+                )
+            )
+            return col
+        end
         if nonmissingtype(eltype(col)) <: Number
             return Missing <: eltype(col) ? map(v -> ismissing(v) ? NaN : Float64(v), col) : col
         end
@@ -1002,6 +1013,19 @@ function _missing_to_nan(tbl, vars)
 end
 
 _isunavailable(v) = ismissing(v) || (v isa AbstractFloat && isnan(v))
+
+# Keys of `contrasts` must be variables of the formula, so a misspelled name is an error.
+function _check_contrasts(contrasts, all_vars)
+    for k in keys(contrasts)
+        k in all_vars || throw(
+            ArgumentError(
+                "contrasts given for `$k`, which is not a variable of the formula; " *
+                    "variables: $(join(all_vars, ", "))"
+            )
+        )
+    end
+    return contrasts
+end
 
 """
     _panel_order(tbl, unit, time) -> (Tables.ColumnTable, Vector{UnitRange{Int}}, perm)
@@ -1142,15 +1166,17 @@ function _select_shock(shock, coef_names, endo_names)
 end
 
 """
-    _lp_design(formula, data, horizon, shock, instrumented::Bool, unit, time, weights,
-        subset)
+    _lp_design(formula, data, horizon, shock, instrumented::Bool, unit, time;
+        weights, subset, contrasts)
 
 Parse `formula` and build the matrices shared by every horizon of [`lp`](@ref) and
 [`lpiv`](@ref). `instrumented` states whether `(endogenous ~ instruments)` terms are
 required (`lpiv`) or forbidden (`lp`). `unit` and `time` name the panel columns, or are
 `nothing`; see [`_panel_order`](@ref). `weights` names the observation weight column, or
 is `nothing`; see [`_weight_column`](@ref). `subset` is the estimation-sample mask in
-the caller's row order, or `nothing`; see [`_subset_mask`](@ref).
+the caller's row order, or `nothing`; see [`_subset_mask`](@ref). `contrasts` maps
+variables of the formula to StatsModels contrasts or term types, as schema hints; see
+[`_missing_to_nan`](@ref) for the columns it codes as categorical.
 
 Returns a `NamedTuple` with the regressor matrix `X = [exogenous endogenous]`, the
 instrument matrix `Z = [exogenous instruments]` (equal to `X` without instruments),
@@ -1166,8 +1192,8 @@ numeric columns becomes `NaN` and is excluded per horizon by
 [`_lp_estimate_horizons`](@ref).
 """
 function _lp_design(
-        formula::FormulaTerm, data, horizon::Integer, shock, instrumented::Bool, unit, time,
-        weights, subset
+        formula::FormulaTerm, data, horizon::Integer, shock, instrumented::Bool, unit, time;
+        weights, subset, contrasts
     )
     horizon < 0 && throw(ArgumentError("horizon must be non-negative (got $horizon)"))
     Tables.istable(data) || throw(
@@ -1177,12 +1203,13 @@ function _lp_design(
         )
     )
     all_vars = _extract_all_vars_from_formula(formula)
+    _check_contrasts(contrasts, all_vars)
     coltbl = Tables.columntable(data)
     nrows_data = isempty(coltbl) ? 0 : length(first(coltbl))
     tbl, groups, perm = _panel_order(coltbl, unit, time)
     w = _weight_column(tbl, weights)
     mask = _subset_mask(subset, nrows_data, perm)
-    tbl = _missing_to_nan(tbl, all_vars)
+    tbl = _missing_to_nan(tbl, all_vars, keys(contrasts))
 
     exo_raw, iv_raw = _split_rhs(formula.rhs)
     fe_names = _fe_columns(exo_raw, iv_raw)
@@ -1213,7 +1240,7 @@ function _lp_design(
         )
     end
 
-    sch = StatsModels.schema(formula, tbl)
+    sch = StatsModels.schema(formula, tbl, Dict{Symbol, Any}(contrasts))
 
     lhs = _unwrap_lhs(StatsModels.apply_schema(formula.lhs, sch, LPSchemaContext))
     response = _response_variable(lhs)
@@ -1393,13 +1420,17 @@ end
 
 """
     lp(formula, data; horizon, shock=nothing, sample=:varying, unit=nothing, time=nothing,
-       weights=nothing, subset=nothing, options...) -> LocalProjection
+       weights=nothing, subset=nothing, contrasts=Dict(), options...) -> LocalProjection
 
 Estimate OLS local projections from horizon 0 to `horizon`, one regression per horizon.
 
 `data` is any Tables.jl table. Numeric columns enter as continuous variables; other
 columns (strings, `CategoricalArray`s) enter as categorical variables through
-StatsModels contrasts.
+StatsModels contrasts. `contrasts` sets the coding of a variable, as in
+`Regress.ols(df, formula; contrasts)`: `contrasts = Dict(:month => DummyCoding())` codes
+the integer column `month` as categorical, and `DummyCoding(base = 12)` changes its base
+level (the coding types come from StatsModels). Each key must be a variable of the
+formula. A variable coded as categorical must not contain `missing` or `NaN`.
 
 Without `time`, row order is time order. With `time = :t`, rows are sorted by the
 column `t` first, and a time value that appears twice is an error. For a panel, `unit`
@@ -1480,10 +1511,11 @@ function lp(
         horizon::Integer, shock::Union{Symbol, Nothing} = nothing, sample::Symbol = :varying,
         unit::Union{Symbol, Nothing} = nothing, time::Union{Symbol, Nothing} = nothing,
         weights::Union{Symbol, Nothing} = nothing,
-        subset::Union{AbstractVector, Nothing} = nothing, options...
+        subset::Union{AbstractVector, Nothing} = nothing,
+        contrasts::AbstractDict{Symbol} = Dict{Symbol, Any}(), options...
     )
     options = _check_fit_options(options)
-    d = _lp_design(formula, data, horizon, shock, false, unit, time, weights, subset)
+    d = _lp_design(formula, data, horizon, shock, false, unit, time; weights, subset, contrasts)
     models, rows, h0_identity = _lp_estimate_horizons(
         nothing, d.X, d.Z, 0, d.has_intercept, d.coef_names, d.fe, d.lhs, d.data,
         d.groups, horizon, sample; d.weights, d.subset, options
@@ -1656,7 +1688,7 @@ end
 
 """
     lpiv(estimator, formula, data; horizon, shock=nothing, sample=:varying,
-         unit=nothing, time=nothing, weights=nothing, subset=nothing,
+         unit=nothing, time=nothing, weights=nothing, subset=nothing, contrasts=Dict(),
          options...) -> LocalProjectionIV
 
 Estimate instrumental-variables local projections from horizon 0 to `horizon` with a
@@ -1692,6 +1724,8 @@ e.g. `leads(y) ~ (x ~ z) + fe(id)`.
   `first_stage` and `weakivtest` use the same weights
 - `subset::Union{AbstractVector, Nothing}`: estimation-sample mask, one entry per row of
   `data`, as in [`lp`](@ref); `first_stage` and `weakivtest` use the same rows
+- `contrasts::AbstractDict{Symbol}`: coding of categorical variables, as in [`lp`](@ref);
+  it applies to instruments and regressors alike
 - `options...`: fit options passed to `Regress.iv(estimator, Z, X, y; ...)` at every
   horizon: `fe_tol`, `fe_maxiter`, `drop_singletons` and `dof_add`. A keyword Regress
   does not accept is an error, and so are `fe`, `has_intercept`, `coefnames` and
@@ -1733,10 +1767,11 @@ function lpiv(
         horizon::Integer, shock::Union{Symbol, Nothing} = nothing, sample::Symbol = :varying,
         unit::Union{Symbol, Nothing} = nothing, time::Union{Symbol, Nothing} = nothing,
         weights::Union{Symbol, Nothing} = nothing,
-        subset::Union{AbstractVector, Nothing} = nothing, options...
+        subset::Union{AbstractVector, Nothing} = nothing,
+        contrasts::AbstractDict{Symbol} = Dict{Symbol, Any}(), options...
     )
     options = _check_fit_options(options)
-    d = _lp_design(formula, data, horizon, shock, true, unit, time, weights, subset)
+    d = _lp_design(formula, data, horizon, shock, true, unit, time; weights, subset, contrasts)
     models, rows, h0_identity = _lp_estimate_horizons(
         estimator, d.X, d.Z, length(d.endo_names), d.has_intercept, d.coef_names, d.fe,
         d.lhs, d.data, d.groups, horizon, sample; d.weights, d.subset, options
