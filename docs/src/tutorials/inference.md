@@ -25,7 +25,7 @@ nothing # hide
 LocalProjections.jl integrates with CovarianceMatrices.jl for robust inference. Each
 result stores a covariance estimator (HC1 by default, `CR1(unit)` for panels fitted with
 `unit`); `lp_result + vcov(estimator)` returns a copy that uses `estimator` at every
-horizon. `stderror`, `summarize`, the plots and `as_irf_result` all use the stored
+horizon. `stderror`, `summarize`, the plots and `irf` all use the stored
 estimator. Cluster estimators name their clusters by column, e.g. `vcov(CR1(:id))`, and
 each horizon is clustered on the rows it uses. Driscoll-Kraay standard errors for panels
 name the time and unit columns the same way:
@@ -136,7 +136,7 @@ shockstd(lp_std)
 println(summarize(lp_std; normalization = UnitStd()))
 ```
 
-`as_irf_result` and the plots take the same keyword. IV projections (`lpiv`) identify
+`irf` and the plots take the same keyword. IV projections (`lpiv`) identify
 the response to a unit change in the instrumented variable but not the size of the
 structural shock, so `UnitStd()` is an error for them.
 

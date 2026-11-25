@@ -1,6 +1,6 @@
 # Plotting Impulse Response Functions
 
-LocalProjections.jl supports two plotting backends: **Plots.jl** and **Makie.jl**. Both draw the `LocalProjectionIRFResult` that [`as_irf_result`](@ref) returns, using the plotting methods of MacroEconometricTools.jl, so plots show the same estimates and bands as `summarize` and `as_irf_result`.
+LocalProjections.jl supports two plotting backends: **Plots.jl** and **Makie.jl**. Both draw the `LocalProjectionIRFResult` that [`irf`](@ref) returns, using the plotting methods of MacroEconometricTools.jl, so plots show the same estimates and bands as `summarize` and `irf`.
 
 ## Setup
 
@@ -121,4 +121,4 @@ These options are common to both backends:
 - **`shock`**: Which coefficient's impulse response to plot, as a `Symbol` or `String`. Defaults to the shock variable specified in `lp()` / `lpiv()`.
 - **`coverage`**: A vector of confidence levels, by default `[0.68, 0.9, 0.95]`. Multiple levels produce nested bands with decreasing opacity.
 
-To scale IRFs (e.g., to percentage points), convert with `as_irf_result()`, apply `rescale` from MacroEconometricTools.jl, and plot the rescaled object with `irfplot` or `plot`.
+To scale IRFs (e.g., to percentage points), convert with `irf()`, apply `rescale` from MacroEconometricTools.jl, and plot the rescaled object with `irfplot` or `plot`.

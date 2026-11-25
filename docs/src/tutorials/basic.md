@@ -44,8 +44,8 @@ lp_result = lp(@formula(leads(y) ~ shock), df; horizon=10)
 ### Extract the Impulse Response
 
 ```@example basic
-irf = coefpath(lp_result)
-println("IRF coefficients: ", round.(irf, digits=3))
+path = coefpath(lp_result)
+println("IRF coefficients: ", round.(path, digits=3))
 ```
 
 ## With Control Variables

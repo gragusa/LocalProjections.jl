@@ -45,8 +45,8 @@ The `leads(y)` term specifies ``y_{t+h}`` as the response:
 ```@example trans
 # Standard LP: y at horizon h
 lp_leads = lp(@formula(leads(y) ~ x), df; horizon=8)
-irf = coefpath(lp_leads)
-println("IRF: ", round.(irf, digits=3))
+path = coefpath(lp_leads)
+println("IRF: ", round.(path, digits=3))
 ```
 
 ## Cumulative Response: `cumul()`

@@ -17,16 +17,16 @@ horizonmodel
 summarize
 shockstd
 LocalProjections.critical_value
-as_irf_result
+irf(::AbstractLocalProjection)
 ```
 
 ## IV diagnostics
 
 ```@docs
 first_stage(::LocalProjectionIV)
-first_stage(::LocalProjectionIV, ::Int)
+first_stage(::LocalProjectionIV, ::Integer)
 weakivtest(::LocalProjectionIV)
-weakivtest(::LocalProjectionIV, ::Int)
+weakivtest(::LocalProjectionIV, ::Integer)
 ```
 
 `normalization` takes MacroEconometricTools' `UnitEffect()` (the default: a shock that

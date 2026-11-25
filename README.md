@@ -30,7 +30,7 @@ lp_result = lp(@formula(leads(y) ~ shock), df; horizon=20)
 lp_result = lp_result + vcov(Bartlett{NeweyWest}())
 
 # Extract the impulse response function
-irf = coefpath(lp_result; shock=:shock)
+path = coefpath(lp_result; shock=:shock)
 se = stderror(lp_result; shock=:shock)
 
 # Plot IRF with 95% confidence bands

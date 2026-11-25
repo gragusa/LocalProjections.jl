@@ -389,10 +389,10 @@ end
     @test ct.coef == s.coef && ct.lower == s.lower
 
     # Same numbers as the MET IRF object at that coverage
-    irf = as_irf_result(r; coverage = [0.9])
-    @test s.coef == vec(Array(point_estimate(irf)))
-    @test s.lower == vec(Array(only(lowerbounds(irf))))
-    @test s.upper == vec(Array(only(upperbounds(irf))))
+    ir = irf(r; coverage = [0.9])
+    @test s.coef == vec(Array(point_estimate(ir)))
+    @test s.lower == vec(Array(only(lowerbounds(ir))))
+    @test s.upper == vec(Array(only(upperbounds(ir))))
 
     # A negative scale flips the response and keeps lower <= upper
     sneg = summarize(r; level = 0.9, scale = -2)
@@ -413,8 +413,8 @@ end
     # One validation of confidence levels for every entry point
     msg = "confidence levels must lie strictly between 0 and 1; got 95"
     @test_throws msg summarize(r; level = 95)
-    @test_throws msg as_irf_result(r; coverage = [0.9, 95])
-    @test_throws "at least one confidence level is required" as_irf_result(r; coverage = Float64[])
+    @test_throws msg irf(r; coverage = [0.9, 95])
+    @test_throws "at least one confidence level is required" irf(r; coverage = Float64[])
 end
 
 @testitem "plus vcov operator" tags = [:vcov, :api] begin
@@ -529,10 +529,10 @@ end
     @test occursin(r"Vcov: +(CovarianceMatrices\.)?HR1\(\)", sprint(show, MIME"text/plain"(), result))
 
     # Extract IRF - coefficient should be close to 2.0 for horizon 0
-    irf = coefpath(result; shock = :x)
-    @test length(irf) == horizon + 1
+    ir = coefpath(result; shock = :x)
+    @test length(ir) == horizon + 1
     # IV should recover true effect ~2.0 (with some noise due to finite sample)
-    @test irf[1] > 1.0 && irf[1] < 3.0  # Reasonable range
+    @test ir[1] > 1.0 && ir[1] < 3.0  # Reasonable range
 
     # Test first_stage
     fs = first_stage(result, 0)
@@ -652,14 +652,14 @@ end
     @test result isa LocalProjectionIV
     @test result.response == :y
 
-    irf = coefpath(result; shock = :x)
-    @test length(irf) == horizon + 1
+    ir = coefpath(result; shock = :x)
+    @test length(ir) == horizon + 1
 
     # Cumulative IRF should grow (roughly) with horizon
     # At h=0: ~2.0 (impact)
     # At h=1: ~4.0 (sum of two periods)
     # This is approximate due to estimation noise
-    @test irf[1] > 0  # Impact positive
+    @test ir[1] > 0  # Impact positive
 end
 
 @testitem "lpiv summarize" tags = [:lpiv, :summarize, :api] begin
@@ -950,9 +950,9 @@ end
     @test length(nobs(result)) == horizon + 1
 
     # Verify coefficients are finite
-    irf = coefpath(result; shock = :x)
-    @test length(irf) == horizon + 1
-    @test all(isfinite, irf)
+    ir = coefpath(result; shock = :x)
+    @test length(ir) == horizon + 1
+    @test all(isfinite, ir)
 
     # Verify the expected number of coefficients:
     # intercept + 2 lags of w1 + 2 lags of w2 + x = 6
@@ -982,9 +982,9 @@ end
     @test result.h0_identity == findfirst(==("x"), result.coef_names)
 
     # coefpath: h=0 should be exactly 1.0 for the shock term
-    irf = coefpath(result; shock = :x)
-    @test irf[1] == 1.0
-    @test all(isfinite, irf[2:end])
+    ir = coefpath(result; shock = :x)
+    @test ir[1] == 1.0
+    @test all(isfinite, ir[2:end])
 
     # coefpath for a non-shock term: h=0 should be 0.0
     irf_w = coefpath(result; shock = :w)
@@ -1890,7 +1890,7 @@ end
     s = summarize(r; shock = "w")
     @test s.shock === :w
     @test s.coef == summarize(r; shock = :w).coef
-    @test as_irf_result(r; shock = "w").metadata.shock === :w
+    @test irf(r; shock = "w").metadata.shock === :w
     rs = lp(@formula(leads(y) ~ x + w), df; horizon = 3, shock = "w")
     @test rs.shock === :w
     @test coefpath(rs) == coefpath(r; shock = :w)
@@ -1950,19 +1950,19 @@ end
     fig = CairoMakie.Figure()
     ax = CairoMakie.Axis(fig[1, 1])
     @test irfplot!(ax, r, HC3(); coverage = [0.9]) === ax
-    irf = as_irf_result(r + vcov(HC3()); coverage = [0.9])
+    ir = irf(r + vcov(HC3()); coverage = [0.9])
     line = only(filter(p -> p isa CairoMakie.Lines, ax.scene.plots))
     band = only(filter(p -> p isa CairoMakie.Band, ax.scene.plots))
-    @test ys(line[1][]) ≈ vec(Array(point_estimate(irf)))
-    @test ys(band[1][]) ≈ vec(Array(only(lowerbounds(irf))))
-    @test ys(band[2][]) ≈ vec(Array(only(upperbounds(irf))))
+    @test ys(line[1][]) ≈ vec(Array(point_estimate(ir)))
+    @test ys(band[1][]) ≈ vec(Array(only(lowerbounds(ir))))
+    @test ys(band[2][]) ≈ vec(Array(only(upperbounds(ir))))
 
     # Makie, figure: one band per level
     fig = irfplot(r; coverage = [0.68, 0.9], xtickstep = 2)
     @test fig isa CairoMakie.Figure
     ax = only(filter(c -> c isa CairoMakie.Axis, fig.content))
     @test count(p -> p isa CairoMakie.Band, ax.scene.plots) == 2
-    # Default coverage: the three bands of as_irf_result
+    # Default coverage: the three bands of irf
     ax = only(filter(c -> c isa CairoMakie.Axis, irfplot(r).content))
     @test count(p -> p isa CairoMakie.Band, ax.scene.plots) == 3
     ax = CairoMakie.Axis(CairoMakie.Figure()[1, 1])
@@ -1971,16 +1971,16 @@ end
 
     # Plots: the recipe draws the same bounds and estimate
     plt = Plots.plot(r; coverage = [0.9])
-    irf = as_irf_result(r; coverage = [0.9])
-    @test any(s -> s[:y] ≈ vec(Array(point_estimate(irf))), plt.series_list)
+    ir = irf(r; coverage = [0.9])
+    @test any(s -> s[:y] ≈ vec(Array(point_estimate(ir))), plt.series_list)
     @test any(
         s -> s[:fillrange] isa AbstractVector &&
-            s[:fillrange] ≈ vec(Array(only(lowerbounds(irf)))),
+            s[:fillrange] ≈ vec(Array(only(lowerbounds(ir)))),
         plt.series_list
     )
     @test Plots.plot(r, HC3()) isa Plots.Plot
 
-    # Levels go through the same validation as summarize and as_irf_result
+    # Levels go through the same validation as summarize and irf
     msg = "confidence levels must lie strictly between 0 and 1; got 95"
     @test_throws msg irfplot(r; coverage = [95])
     @test_throws msg Plots.plot(r; coverage = [95])
@@ -2011,10 +2011,10 @@ end
         s = summarize(re; level = 0.9)
         @test s.lower ≈ beta .- c .* se
         @test s.upper ≈ beta .+ c .* se
-        # as_irf_result and summarize report the same bands
-        irf = as_irf_result(re; coverage = [0.9])
-        @test vec(Array(only(irf.lower))) ≈ s.lower
-        @test vec(Array(only(irf.upper))) ≈ s.upper
+        # irf and summarize report the same bands
+        ir = irf(re; coverage = [0.9])
+        @test vec(Array(only(ir.lower))) ≈ s.lower
+        @test vec(Array(only(ir.upper))) ≈ s.upper
     end
     # A negative scale swaps the bounds of the Student-t interval as well
     s = summarize(r + vcov(EWC(6)); level = 0.9, scale = -1)
@@ -2116,11 +2116,11 @@ end
     s = summarize(re; normalization = UnitStd(), level = 0.9)
     @test s.lower ≈ s.coef .- quantile(TDist(6), 0.95) .* s.se
     @test s.upper ≈ s.coef .+ quantile(TDist(6), 0.95) .* s.se
-    irf = as_irf_result(re; normalization = UnitStd(), coverage = [0.9])
-    @test vec(Array(only(irf.lower))) ≈ s.lower
-    @test irf.metadata.normalization === UnitStd()
-    @test irf.metadata.shocksize ≈ sigma
-    @test as_irf_result(re).metadata.shocksize == 1.0
+    ir = irf(re; normalization = UnitStd(), coverage = [0.9])
+    @test vec(Array(only(ir.lower))) ≈ s.lower
+    @test ir.metadata.normalization === UnitStd()
+    @test ir.metadata.shocksize ≈ sigma
+    @test irf(re).metadata.shocksize == 1.0
 
     # The summary records the normalization and the shock size
     tbl = DataFrame(s)
@@ -2184,7 +2184,7 @@ end
     for name in (
             :AbstractLocalProjection, :lp, :lpiv, :TSLS, :LIML, :Fuller, :KClass,
             :leads, :lags, :lag, :lead, :cumul, :anchor,
-            :first_stage, :weakivtest, :as_irf_result, :irfplot, :irfplot!, :fe,
+            :first_stage, :weakivtest, :irf, :irfplot, :irfplot!, :fe,
             :shockstd, :UnitStd, :UnitEffect,
         )
         @test Base.isexported(LocalProjections, name)
