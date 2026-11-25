@@ -204,14 +204,14 @@ end
     lp_result = lp(@formula(leads(y) ~ x1 + x2), df; horizon = 3, shock = :x1)
 
     # Get IRF for x2 instead of default (x1)
-    irf_x2 = as_irf_result(lp_result; term = :x2, vcov_estimator = HC1())
+    irf_x2 = as_irf_result(lp_result; shock = :x2, vcov_estimator = HC1())
 
     # Check that shock axis reflects the term
     shock_axis = AxisArrays.axes(irf_x2.data, Axis{:shock})
     @test AxisArrays.axisvalues(shock_axis)[1] == [:x2]
 
     # Verify data matches coefpath for x2
-    coef_x2 = coefpath(lp_result; term = :x2)
+    coef_x2 = coefpath(lp_result; shock = :x2)
     @test vec(Array(irf_x2.data)) ≈ coef_x2
 end
 
@@ -228,13 +228,13 @@ end
     )
 
     lp_result = lp(@formula(leads(y) ~ x), df; horizon = 8)
-    irf_result = as_irf_result(lp_result; term = :x)
+    irf_result = as_irf_result(lp_result; shock = :x)
 
     # Metadata should be preserved
     @test haskey(irf_result.metadata, :horizon)
     @test irf_result.metadata.horizon == 8
-    @test haskey(irf_result.metadata, :term)
-    @test irf_result.metadata.term == :x
+    @test haskey(irf_result.metadata, :shock)
+    @test irf_result.metadata.shock == :x
 end
 
 @testitem "as_irf_result with IV local projection" tags = [:met, :iv] begin

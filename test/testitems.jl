@@ -331,7 +331,7 @@ end
     @test summary_obj isa IRFSummary
     @test length(summary_obj.horizon) == 6  # horizons 0-5
     @test summary_obj.horizon == collect(0:5)
-    @test summary_obj.term == :x
+    @test summary_obj.shock == :x
     @test summary_obj.level == 0.95
 
     # Test conversion to DataFrame
@@ -339,7 +339,7 @@ end
     @test summary_df isa DataFrame
     @test nrow(summary_df) == 6
     @test names(summary_df) == [
-        "response", "term", "horizon", "coef", "se", "lower", "upper", "level", "scale",
+        "response", "shock", "horizon", "coef", "se", "lower", "upper", "level", "scale",
         "normalization", "shocksize",
     ]
 
@@ -384,7 +384,7 @@ end
     @test Tables.istable(s)
     ct = Tables.columntable(s)
     @test ct.horizon == 0:4
-    @test all(==(:y), ct.response) && all(==(:x), ct.term)
+    @test all(==(:y), ct.response) && all(==(:x), ct.shock)
     @test all(==(0.9), ct.level) && all(==(1.0), ct.scale)
     @test ct.coef == s.coef && ct.lower == s.lower
 
@@ -408,7 +408,7 @@ end
     @test occursin("Lower 90%", plain)
     @test !occursin("0.0 │", plain)  # horizons print as integers
     @test sprint(show, s) ==
-        "IRFSummary(response=y, term=x, level=0.9, scale=1.0, normalization=UnitEffect())"
+        "IRFSummary(response=y, shock=x, level=0.9, scale=1.0, normalization=UnitEffect())"
 
     # One validation of confidence levels for every entry point
     msg = "confidence levels must lie strictly between 0 and 1; got 95"
@@ -469,12 +469,12 @@ end
     @test vcov === Regress.vcov
     @test stderror === Regress.stderror
 
-    # stderror(lp; term) collects each horizon model's stored standard errors
+    # stderror(lp; shock) collects each horizon model's stored standard errors
     k = findfirst(==("w"), coefnames(r))
     @test stderror(r) == [stderror(horizonmodel(r, h))[2] for h in 0:4]
-    @test stderror(r_hac; term = :w) == [stderror(horizonmodel(r_hac, h))[k] for h in 0:4]
+    @test stderror(r_hac; shock = :w) == [stderror(horizonmodel(r_hac, h))[k] for h in 0:4]
     @test stderror(r_hac) != stderror(r)
-    @test_throws "term z not present in model" stderror(r; term = :z)
+    @test_throws "`z` is not a coefficient of the model" stderror(r; shock = :z)
 
     # Downstream functions default to the stored estimator
     @test summarize(r_hac).se == stderror(r_hac)
@@ -529,7 +529,7 @@ end
     @test occursin(r"Vcov: +(CovarianceMatrices\.)?HR1\(\)", sprint(show, MIME"text/plain"(), result))
 
     # Extract IRF - coefficient should be close to 2.0 for horizon 0
-    irf = coefpath(result; term = :x)
+    irf = coefpath(result; shock = :x)
     @test length(irf) == horizon + 1
     # IV should recover true effect ~2.0 (with some noise due to finite sample)
     @test irf[1] > 1.0 && irf[1] < 3.0  # Reasonable range
@@ -545,7 +545,7 @@ end
     @test length(all_fs) == horizon + 1
 
     # Standard errors across horizons
-    se = stderror(result; term = :x)
+    se = stderror(result; shock = :x)
     @test length(se) == horizon + 1
     @test all(se .> 0)  # Standard errors should be positive
 end
@@ -580,8 +580,8 @@ end
     @test "w" in names
 
     # Get coefficients for both terms
-    irf_x = coefpath(result; term = :x)
-    irf_w = coefpath(result; term = :w)
+    irf_x = coefpath(result; shock = :x)
+    irf_w = coefpath(result; shock = :w)
 
     @test length(irf_x) == horizon + 1
     @test length(irf_w) == horizon + 1
@@ -652,7 +652,7 @@ end
     @test result isa LocalProjectionIV
     @test result.response == :y
 
-    irf = coefpath(result; term = :x)
+    irf = coefpath(result; shock = :x)
     @test length(irf) == horizon + 1
 
     # Cumulative IRF should grow (roughly) with horizon
@@ -685,7 +685,7 @@ end
     summary_obj = summarize(result)
     @test summary_obj isa IRFSummary
     @test length(summary_obj.horizon) == 4  # 0-3
-    @test summary_obj.term == :x
+    @test summary_obj.shock == :x
 
     # Convert to DataFrame
     summary_df = DataFrame(summary_obj)
@@ -721,7 +721,7 @@ end
 
     # lpiv result for horizon 0
     result = lpiv(TSLS(), @formula(leads(y) ~ (x ~ z)), df; horizon = 0)
-    lpiv_coef = coefpath(result; term = :x)[1]
+    lpiv_coef = coefpath(result; shock = :x)[1]
 
     # Manual 2SLS for comparison
     # Z = [ones, z], X = [ones, x]
@@ -801,7 +801,7 @@ end
         @test m.estimator == est
         @test coef(m) ≈ coef(ref)
         @test stderror(m) ≈ stderror(ref)
-        @test coefpath(r; term = :x) != coefpath(rt; term = :x)
+        @test coefpath(r; shock = :x) != coefpath(rt; shock = :x)
         # The first stage does not depend on the second-stage estimator
         @test first_stage(r, h).F_robust ≈ first_stage(rt, h).F_robust
         @test weakivtest(r, h).F_eff ≈ weakivtest(rt, h).F_eff
@@ -950,7 +950,7 @@ end
     @test length(nobs(result)) == horizon + 1
 
     # Verify coefficients are finite
-    irf = coefpath(result; term = :x)
+    irf = coefpath(result; shock = :x)
     @test length(irf) == horizon + 1
     @test all(isfinite, irf)
 
@@ -982,19 +982,19 @@ end
     @test result.h0_identity == findfirst(==("x"), result.coef_names)
 
     # coefpath: h=0 should be exactly 1.0 for the shock term
-    irf = coefpath(result; term = :x)
+    irf = coefpath(result; shock = :x)
     @test irf[1] == 1.0
     @test all(isfinite, irf[2:end])
 
     # coefpath for a non-shock term: h=0 should be 0.0
-    irf_w = coefpath(result; term = :w)
+    irf_w = coefpath(result; shock = :w)
     @test irf_w[1] == 0.0
 
     # stderror: h=0 standard error is exactly 0, also after changing the estimator
-    se = stderror(result; term = :x)
+    se = stderror(result; shock = :x)
     @test se[1] == 0.0
     @test all(isfinite, se[2:end])
-    @test stderror(result + vcov(HC1()); term = :w)[1] == 0.0
+    @test stderror(result + vcov(HC1()); shock = :w)[1] == 0.0
 
     # summarize: should not error
     summary = summarize(result, HC1())
@@ -1019,7 +1019,7 @@ end
     # OLS LP where response == shock
     ols_result = lp(@formula(leads(x) ~ x + w), df; horizon = horizon)
     @test ols_result.h0_identity == findfirst(==("x"), ols_result.coef_names)
-    irf_ols = coefpath(ols_result; term = :x)
+    irf_ols = coefpath(ols_result; shock = :x)
     @test irf_ols[1] == 1.0
 
     # Non-tautological case: response != shock
@@ -1050,7 +1050,7 @@ end
         r = lp(f, df; horizon = H, shock = :x)
         @test r.h0_identity == findfirst(==("w"), r.coef_names)
         @test coefpath(r)[1] === 0.0
-        @test coefpath(r; term = :w)[1] === 1.0
+        @test coefpath(r; shock = :w)[1] === 1.0
         @test stderror(r)[1] === 0.0
         @test stderror(r + vcov(Bartlett{NeweyWest}()))[1] === 0.0
         jx = findfirst(==("x"), r.coef_names)
@@ -1080,7 +1080,7 @@ end
     ri = lpiv(TSLS(), @formula(leads(w) ~ (x ~ z) + w), df; horizon = H, shock = :x)
     @test ri.h0_identity == findfirst(==("w"), ri.coef_names)
     @test coefpath(ri)[1] === 0.0
-    @test coefpath(ri; term = :w)[1] === 1.0
+    @test coefpath(ri; shock = :w)[1] === 1.0
     @test stderror(ri + vcov(HC1()))[1] === 0.0
     @test weakivtest(ri)[1] === nothing
     @test_throws "weakivtest is undefined at horizon 0 when the response equals the regressor w" weakivtest(ri, 0)
@@ -1456,7 +1456,7 @@ end
     # Absorbing the unit effects gives the coefficients of unit dummies
     rd = lp(@formula(leads(y) ~ x + w + sid), shuffled; horizon = H, unit = :id, time = :t)
     @test coefpath(r) ≈ coefpath(rd)
-    @test coefpath(r; term = :w) ≈ coefpath(rd; term = :w)
+    @test coefpath(r; shock = :w) ≈ coefpath(rd; shock = :w)
 
     for h in 0:H
         d = at_horizon(h)
@@ -1878,6 +1878,34 @@ end
     )
 end
 
+@testitem "Shock selectors accept Symbols and Strings" tags = [:api, :summarize] begin
+    using DataFrames, StableRNGs, Tables
+    rng = StableRNG(5)
+    n = 100
+    df = DataFrame(x = randn(rng, n), w = randn(rng, n), y = randn(rng, n))
+    r = lp(@formula(leads(y) ~ x + w), df; horizon = 3)
+    @test coefpath(r; shock = "w") == coefpath(r; shock = :w)
+    @test stderror(r; shock = "w") == stderror(r; shock = :w)
+    @test shockstd(r; shock = "w") == shockstd(r; shock = :w)
+    s = summarize(r; shock = "w")
+    @test s.shock === :w
+    @test s.coef == summarize(r; shock = :w).coef
+    @test as_irf_result(r; shock = "w").metadata.shock === :w
+    rs = lp(@formula(leads(y) ~ x + w), df; horizon = 3, shock = "w")
+    @test rs.shock === :w
+    @test coefpath(rs) == coefpath(r; shock = :w)
+
+    # The Tables column and the display name the shock
+    @test :shock in Tables.columnnames(Tables.columns(s))
+    @test !(:term in Tables.columnnames(Tables.columns(s)))
+    @test occursin("shock=w", sprint(show, s))
+
+    # Unknown names list the coefficients; the `term` keyword no longer exists
+    @test_throws "`z` is not a coefficient of the model; available coefficients: (Intercept), x, w" coefpath(r; shock = "z")
+    @test_throws MethodError coefpath(r; term = :x)
+    @test_throws MethodError summarize(r; term = :x)
+end
+
 @testitem "Horizon-indexed model access" tags = [:api, :core] begin
     using DataFrames, StatsBase, StatsModels
     using StableRNGs
@@ -1921,7 +1949,7 @@ end
     # Makie, single panel: line and band are the IRF object's estimate and bounds
     fig = CairoMakie.Figure()
     ax = CairoMakie.Axis(fig[1, 1])
-    @test irfplot!(ax, r, HC3(); levels = [0.9]) === ax
+    @test irfplot!(ax, r, HC3(); coverage = [0.9]) === ax
     irf = as_irf_result(r + vcov(HC3()); coverage = [0.9])
     line = only(filter(p -> p isa CairoMakie.Lines, ax.scene.plots))
     band = only(filter(p -> p isa CairoMakie.Band, ax.scene.plots))
@@ -1930,13 +1958,19 @@ end
     @test ys(band[2][]) ≈ vec(Array(only(upperbounds(irf))))
 
     # Makie, figure: one band per level
-    fig = irfplot(r; levels = [0.68, 0.9], xtickstep = 2)
+    fig = irfplot(r; coverage = [0.68, 0.9], xtickstep = 2)
     @test fig isa CairoMakie.Figure
     ax = only(filter(c -> c isa CairoMakie.Axis, fig.content))
     @test count(p -> p isa CairoMakie.Band, ax.scene.plots) == 2
+    # Default coverage: the three bands of as_irf_result
+    ax = only(filter(c -> c isa CairoMakie.Axis, irfplot(r).content))
+    @test count(p -> p isa CairoMakie.Band, ax.scene.plots) == 3
+    ax = CairoMakie.Axis(CairoMakie.Figure()[1, 1])
+    irfplot!(ax, r; shock = "x")
+    @test count(p -> p isa CairoMakie.Band, ax.scene.plots) == 3
 
     # Plots: the recipe draws the same bounds and estimate
-    plt = Plots.plot(r; levels = [0.9])
+    plt = Plots.plot(r; coverage = [0.9])
     irf = as_irf_result(r; coverage = [0.9])
     @test any(s -> s[:y] ≈ vec(Array(point_estimate(irf))), plt.series_list)
     @test any(
@@ -1948,8 +1982,8 @@ end
 
     # Levels go through the same validation as summarize and as_irf_result
     msg = "confidence levels must lie strictly between 0 and 1; got 95"
-    @test_throws msg irfplot(r; levels = [95])
-    @test_throws msg Plots.plot(r; levels = [95])
+    @test_throws msg irfplot(r; coverage = [95])
+    @test_throws msg Plots.plot(r; coverage = [95])
 end
 
 @testitem "critical values follow the covariance estimator" tags = [:vcov, :summarize, :api] begin
@@ -2013,7 +2047,7 @@ end
     r_levels = lp(@formula(leads(y) ~ x + lag(y)), df; horizon = H)
     r_diff = lp(@formula(anchor(y, lag(y)) ~ x + lag(y)), df; horizon = H)
     @test coefpath(r_diff) ≈ coefpath(r_levels)
-    @test coefpath(r_diff; term = :y_lag1) ≈ coefpath(r_levels; term = :y_lag1) .- 1
+    @test coefpath(r_diff; shock = :y_lag1) ≈ coefpath(r_levels; shock = :y_lag1) .- 1
 
     # In a panel the lag is taken within each unit
     T = 20

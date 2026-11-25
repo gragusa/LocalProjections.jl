@@ -33,8 +33,8 @@ Standard Plots.jl keyword arguments work alongside IRF-specific options:
 
 ```julia
 plot(lp_result, HC1();
-    term = :x,
-    levels = [0.68, 0.95],
+    shock = :x,
+    coverage = [0.68, 0.95],
     title = "Impulse Response",
     xlabel = "Horizon",
     ylabel = "Response",
@@ -90,7 +90,7 @@ fig
 
 ### Customization
 
-Keywords other than `term` and `levels` are passed to MacroEconometricTools' `irfplot`/`irfplot!`:
+Keywords other than `shock`, `coverage` and `normalization` are passed to MacroEconometricTools' `irfplot`/`irfplot!`:
 
 | Keyword | Default | Description |
 |---------|---------|-------------|
@@ -107,7 +107,7 @@ Keywords other than `term` and `levels` are passed to MacroEconometricTools' `ir
 
 ```julia
 irfplot(lp_result;
-    levels = [0.68, 0.90, 0.95],
+    coverage = [0.68, 0.90, 0.95],
     bandcolor = :steelblue,
     bandalpha = 0.3,
     linecolor = :darkblue,
@@ -118,7 +118,7 @@ irfplot(lp_result;
 
 These options are common to both backends:
 
-- **`term`**: Which coefficient's impulse response to plot. Defaults to the shock variable specified in `lp()` / `lpiv()`.
-- **`levels`**: A vector of confidence levels. Multiple levels produce nested bands with decreasing opacity.
+- **`shock`**: Which coefficient's impulse response to plot, as a `Symbol` or `String`. Defaults to the shock variable specified in `lp()` / `lpiv()`.
+- **`coverage`**: A vector of confidence levels, by default `[0.68, 0.9, 0.95]`. Multiple levels produce nested bands with decreasing opacity.
 
 To scale IRFs (e.g., to percentage points), convert with `as_irf_result()`, apply `rescale` from MacroEconometricTools.jl, and plot the rescaled object with `irfplot` or `plot`.

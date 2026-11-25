@@ -166,5 +166,5 @@ let rng = StableRNG(DEFAULT_SEED + 40)
     df = generate_lp_data(rng, 500)
     lp_result = lp(@formula(leads(y) ~ x + lag(w)), df; horizon = 24)
 
-    SUITE["coefpath"]["h24"] = @benchmarkable coefpath($lp_result; term = :x)
+    SUITE["coefpath"]["h24"] = @benchmarkable coefpath($lp_result; shock = :x)
 end

@@ -1014,6 +1014,10 @@ end
 
 _isunavailable(v) = ismissing(v) || (v isa AbstractFloat && isnan(v))
 
+# A coefficient is selected by its name, as a `Symbol` or as the `String` that
+# `coefnames` returns.
+const _CoefName = Union{Symbol, AbstractString}
+
 # Keys of `contrasts` must be variables of the formula, so a misspelled name is an error.
 function _check_contrasts(contrasts, all_vars)
     for k in keys(contrasts)
@@ -1508,7 +1512,7 @@ coefpath(result)            # path of `x`
 """
 function lp(
         formula::FormulaTerm, data;
-        horizon::Integer, shock::Union{Symbol, Nothing} = nothing, sample::Symbol = :varying,
+        horizon::Integer, shock::Union{_CoefName, Nothing} = nothing, sample::Symbol = :varying,
         unit::Union{Symbol, Nothing} = nothing, time::Union{Symbol, Nothing} = nothing,
         weights::Union{Symbol, Nothing} = nothing,
         subset::Union{AbstractVector, Nothing} = nothing,
@@ -1531,20 +1535,20 @@ end
 """
     IRFSummary
 
-Impulse response of `response` to a shock to `term` at horizons `0:H`: coefficients,
+Impulse response of `response` to a shock to `shock` at horizons `0:H`: coefficients,
 standard errors and `level` confidence bounds, all multiplied by `scale`. The shock has
-size `shocksize` in the units of `term`: 1 with `normalization = UnitEffect()`, and the
+size `shocksize` in the units of `shock`: 1 with `normalization = UnitEffect()`, and the
 standard deviation of the shock ([`shockstd`](@ref)) with `normalization = UnitStd()`.
 Built by [`summarize`](@ref).
 
 An `IRFSummary` is a Tables.jl table with one row per horizon and columns `response`,
-`term`, `horizon`, `coef`, `se`, `lower`, `upper`, `level`, `scale`, `normalization`,
+`shock`, `horizon`, `coef`, `se`, `lower`, `upper`, `level`, `scale`, `normalization`,
 `shocksize`, so `DataFrame(summarize(lp))` works. Its text display marks in bold the
 horizons whose confidence interval excludes zero, when the output supports color.
 """
 struct IRFSummary
     response::Symbol
-    term::Symbol
+    shock::Symbol
     level::Float64
     scale::Float64
     normalization::AbstractNormalization
@@ -1562,7 +1566,7 @@ Tables.columnaccess(::Type{IRFSummary}) = true
 function Tables.columns(s::IRFSummary)
     n = length(s.horizon)
     return (
-        response = fill(s.response, n), term = fill(s.term, n), horizon = s.horizon,
+        response = fill(s.response, n), shock = fill(s.shock, n), horizon = s.horizon,
         coef = s.coef, se = s.se, lower = s.lower, upper = s.upper,
         level = fill(s.level, n), scale = fill(s.scale, n),
         normalization = fill(s.normalization, n), shocksize = fill(s.shocksize, n),
@@ -1572,7 +1576,7 @@ end
 function Base.show(io::IO, s::IRFSummary)
     return print(
         io,
-        "IRFSummary(response=$(s.response), term=$(s.term), level=$(s.level), " *
+        "IRFSummary(response=$(s.response), shock=$(s.shock), level=$(s.level), " *
             "scale=$(s.scale), normalization=$(nameof(typeof(s.normalization)))())"
     )
 end
@@ -1592,9 +1596,9 @@ function Base.show(io::IO, ::MIME"text/plain", s::IRFSummary)
 
     title = if s.normalization isa UnitStd
         "Impulse response of $(s.response) to a one-standard-deviation shock to " *
-            "$(s.term) ($(round(s.shocksize; sigdigits = 4)))"
+            "$(s.shock) ($(round(s.shocksize; sigdigits = 4)))"
     else
-        "Impulse response of $(s.response) to $(s.term)"
+        "Impulse response of $(s.response) to $(s.shock)"
     end
     if s.scale != 1.0
         title *= " (scale=$(s.scale))"
@@ -1714,7 +1718,7 @@ e.g. `leads(y) ~ (x ~ z) + fe(id)`.
 - `formula::FormulaTerm`: A formula with IV specification using `(endo ~ instruments)` syntax
 - `data`: a Tables.jl table, handled as in [`lp`](@ref)
 - `horizon::Integer`: Maximum forecast horizon (must be non-negative)
-- `shock::Union{Symbol, Nothing}`: coefficient to track; defaults to the first endogenous
+- `shock::Union{Symbol, AbstractString, Nothing}`: coefficient to track; defaults to the first endogenous
   variable. A `shock` that is not a coefficient of the model is an error.
 - `sample::Symbol`: `:varying` (per-horizon samples) or `:fixed` (rows available at
   every horizon), as in [`lp`](@ref)
@@ -1751,7 +1755,7 @@ df = DataFrame(y=y, x=x, z=z)
 result = lpiv(TSLS(), @formula(leads(y) ~ (x ~ z)), df; horizon=5)
 
 # Extract IRF (should be ~2.0, OLS would be biased)
-irf = coefpath(result; term=:x)
+irf = coefpath(result; shock = :x)
 
 # Apply HAC standard errors
 result_hac = result + vcov(Bartlett{NeweyWest}())
@@ -1764,7 +1768,7 @@ println("First-stage coefs: ", coef(fs[1]))
 """
 function lpiv(
         estimator::AbstractIVEstimator, formula::FormulaTerm, data;
-        horizon::Integer, shock::Union{Symbol, Nothing} = nothing, sample::Symbol = :varying,
+        horizon::Integer, shock::Union{_CoefName, Nothing} = nothing, sample::Symbol = :varying,
         unit::Union{Symbol, Nothing} = nothing, time::Union{Symbol, Nothing} = nothing,
         weights::Union{Symbol, Nothing} = nothing,
         subset::Union{AbstractVector, Nothing} = nothing,
@@ -1880,24 +1884,30 @@ end
 # Shared methods for LocalProjection and LocalProjectionIV
 # ============================================================================
 
-function _term_index(lp::AbstractLocalProjection, term::Symbol)
-    idx = findfirst(==(String(term)), lp.coef_names)
-    idx === nothing && throw(ArgumentError("term $term not present in model"))
+function _term_index(lp::AbstractLocalProjection, shock::_CoefName)
+    idx = findfirst(==(String(shock)), lp.coef_names)
+    idx === nothing && throw(
+        ArgumentError(
+            "`$shock` is not a coefficient of the model; " *
+                "available coefficients: $(join(lp.coef_names, ", "))"
+        )
+    )
     return idx
 end
 
 """
-    coefpath(lp; term = lp.shock) -> Vector{Float64}
+    coefpath(lp; shock = lp.shock) -> Vector{Float64}
 
-Coefficient of `term` across horizons; element `h + 1` belongs to horizon `h`.
+Coefficient of `shock` across horizons; element `h + 1` belongs to horizon `h`. `shock`
+names a coefficient, as a `Symbol` or a `String` (as returned by `coefnames`).
 
 When the horizon-0 response is itself a regressor, that regression fits exactly: the
 value at `h = 0` is exactly 1 for that regressor and 0 for every other term. This is the
 case when the response is the shock (`leads(x) ~ x + ...`), and when it is a regressor
 entered at `t`, e.g. `leads(w) ~ w + x + ...`, whose response to `x` is 0 on impact.
 """
-function coefpath(lp::AbstractLocalProjection; term::Symbol = lp.shock)
-    idx = _term_index(lp, term)
+function coefpath(lp::AbstractLocalProjection; shock::_CoefName = lp.shock)
+    idx = _term_index(lp, shock)
     coefficients = [coef(horizonmodel(lp, h))[idx] for h in 0:lp.horizon]
     if lp.h0_identity !== nothing
         coefficients[1] = idx == lp.h0_identity ? 1.0 : 0.0
@@ -1906,9 +1916,9 @@ function coefpath(lp::AbstractLocalProjection; term::Symbol = lp.shock)
 end
 
 """
-    stderror(lp::AbstractLocalProjection; term = lp.shock) -> Vector{Float64}
+    stderror(lp::AbstractLocalProjection; shock = lp.shock) -> Vector{Float64}
 
-Standard errors of `term` across horizons; element `h + 1` belongs to horizon `h`.
+Standard errors of the coefficient `shock` across horizons; element `h + 1` belongs to horizon `h`.
 
 Each horizon uses the covariance estimator stored in its model: HC1 after [`lp`](@ref)
 or [`lpiv`](@ref), or the one applied with `lp + vcov(estimator)`. When the horizon-0
@@ -1922,8 +1932,8 @@ stderror(r)                                  # HC1
 stderror(r + vcov(Bartlett{NeweyWest}()))    # HAC
 ```
 """
-function StatsBase.stderror(lp::AbstractLocalProjection; term::Symbol = lp.shock)
-    idx = _term_index(lp, term)
+function StatsBase.stderror(lp::AbstractLocalProjection; shock::_CoefName = lp.shock)
+    idx = _term_index(lp, shock)
     se = [stderror(horizonmodel(lp, h))[idx] for h in 0:lp.horizon]
     if lp.h0_identity !== nothing
         se[1] = 0.0
@@ -1939,9 +1949,9 @@ _vcov_estimator(lp::AbstractLocalProjection) = lp.vcov_estimator
 # ============================================================================
 
 """
-    shockstd(lp::LocalProjection; term = lp.shock) -> Float64
+    shockstd(lp::LocalProjection; shock = lp.shock) -> Float64
 
-Standard deviation `σ̂` of the shock to `term`: the residual `ε̂` of `term` regressed on
+Standard deviation `σ̂` of the shock to `shock`: the residual `ε̂` of `shock` regressed on
 the other regressors of the projection, over the rows used at horizon 0, with
 
 ```math
@@ -1963,18 +1973,18 @@ the shock in the population the weights describe. It does not change when the we
 are rescaled and equals the unweighted formula when every weight is one.
 
 When the controls are lags of every variable and the
-variables ordered before `term`, `ε̂` estimates the recursively identified shock to
-`term` (Plagborg-Møller and Wolf 2021, "Local Projections and VARs Estimate the Same
+variables ordered before `shock`, `ε̂` estimates the recursively identified shock to
+`shock` (Plagborg-Møller and Wolf 2021, "Local Projections and VARs Estimate the Same
 Impulse Responses", Econometrica), and `σ̂` is the size of a one-standard-deviation
-shock in the units of `term`. Responses to that shock are reported with
+shock in the units of `shock`. Responses to that shock are reported with
 `normalization = UnitStd()` (see [`summarize`](@ref)).
 
 Instrumental-variables projections ([`lpiv`](@ref)) identify the response to a unit
 change in the instrumented variable but not the size of the structural shock, so
 `shockstd` of a `LocalProjectionIV` is an `ArgumentError`.
 """
-function shockstd(lp::AbstractLocalProjection; term::Symbol = lp.shock)
-    return _shock_residual(lp, _term_index(lp, term)).sigma
+function shockstd(lp::AbstractLocalProjection; shock::_CoefName = lp.shock)
+    return _shock_residual(lp, _term_index(lp, shock)).sigma
 end
 
 function _shock_residual(lp::LocalProjectionIV, idx::Int)
@@ -2018,10 +2028,10 @@ function _shock_residual(lp::LocalProjection, idx::Int)
     return (; residual, sigma, meanweight)
 end
 
-# The response path of `term` under `normalization`, its standard errors, and the size of
-# the shock in the units of `term`.
-function _response_path(lp::AbstractLocalProjection, term::Symbol, ::UnitEffect)
-    return (coef = coefpath(lp; term), se = stderror(lp; term), shocksize = 1.0)
+# The response path of `shock` under `normalization`, its standard errors, and the size of
+# the shock in the units of `shock`.
+function _response_path(lp::AbstractLocalProjection, shock::Symbol, ::UnitEffect)
+    return (coef = coefpath(lp; shock), se = stderror(lp; shock), shocksize = 1.0)
 end
 
 # Responses to a one-standard-deviation shock, θ_h = σ β_h, estimated by σ̂ β̂_h. The
@@ -2031,17 +2041,17 @@ end
 #
 # Var(β̂_h) is the horizon model's own, with every finite-sample correction of its
 # estimator. Var(σ̂) and Cov(β̂_h, σ̂) come from the contributions of each observation to
-# β̂_h − β_h (the row of (X'WX)⁻¹X'Wû for `term`, on the rows of horizon h, with W = I
+# β̂_h − β_h (the row of (X'WX)⁻¹X'Wû for `shock`, on the rows of horizon h, with W = I
 # without weights) and to σ̂ − σ ((w̃_t ε̂_t² − mean w̃ε̂²) / (2 σ̂ n₀), on the rows of
 # horizon 0; see `_shock_residual` for the weighted terms). The two columns are stacked on
 # the union of the two row sets, in time order with zeros where a row is not used, and
 # passed to the covariance estimator of `lp` (`_moment_estimator`), so a HAC, EWC,
 # clustered or Driscoll-Kraay estimator accounts for the dependence between the two.
-function _response_path(lp::AbstractLocalProjection, term::Symbol, ::UnitStd)
-    idx = _term_index(lp, term)
+function _response_path(lp::AbstractLocalProjection, shock::Symbol, ::UnitStd)
+    idx = _term_index(lp, shock)
     (; residual, sigma, meanweight) = _shock_residual(lp, idx)
-    beta = coefpath(lp; term)
-    se = stderror(lp; term)
+    beta = coefpath(lp; shock)
+    se = stderror(lp; shock)
     rows0 = lp.rows[1]
     shock_part = (abs2.(residual) .- mean(abs2, residual)) ./
         (2 * sigma * length(residual) * meanweight)
@@ -2110,11 +2120,11 @@ _kernel_with_bandwidth(::Truncated, bw) = Truncated(bw)
 _kernel_with_bandwidth(::TukeyHanning, bw) = TukeyHanning(bw)
 
 """
-    summarize(lp; term=lp.shock, level=0.95, scale=1.0, normalization=UnitEffect())
+    summarize(lp; shock=lp.shock, level=0.95, scale=1.0, normalization=UnitEffect())
         -> IRFSummary
     summarize(lp, estimator; kwargs...) -> IRFSummary
 
-Table of the impulse response of `term` with standard errors and `level` confidence
+Table of the impulse response to the coefficient `shock` (a `Symbol` or `String`) with standard errors and `level` confidence
 intervals, all multiplied by `scale`; `level` must lie strictly between 0 and 1. The
 intervals use the critical value of the covariance estimator ([`critical_value`](@ref)).
 The numbers are those of [`as_irf_result`](@ref) with `coverage = [level]`. A negative
@@ -2122,10 +2132,10 @@ The numbers are those of [`as_irf_result`](@ref) with `coverage = [level]`. A ne
 
 `normalization` sets the size of the shock:
 
-- `UnitEffect()`: a shock that moves `term` by one unit on impact. The response is the
+- `UnitEffect()`: a shock that moves `shock` by one unit on impact. The response is the
   coefficient `β_h`.
 - `UnitStd()` (OLS projections only): a one-standard-deviation shock, of size
-  `σ̂ = shockstd(lp; term)`. The response is `σ̂ β_h`, and its standard error comes from
+  `σ̂ = shockstd(lp; shock)`. The response is `σ̂ β_h`, and its standard error comes from
   the delta method, which includes the sampling error of `σ̂` and its covariance with
   `β_h`; both are estimated with the covariance estimator of `lp` (heteroskedasticity-
   robust and clustered estimators without their finite-sample corrections, HAC kernels
@@ -2138,10 +2148,10 @@ Standard errors come from the covariance estimator stored in `lp` (see
 """
 function summarize(
         lp::AbstractLocalProjection;
-        term::Symbol = lp.shock, level::Real = 0.95, scale::Real = 1.0,
+        shock::_CoefName = lp.shock, level::Real = 0.95, scale::Real = 1.0,
         normalization::AbstractNormalization = UnitEffect()
     )
-    irf = _irf_result(lp, term, (level,); diagnostics = false, normalization)
+    irf = _irf_result(lp, shock, (level,); diagnostics = false, normalization)
     scale_f = Float64(scale)
     lower = scale_f .* _horizon_vector(only(lowerbounds(irf)))
     upper = scale_f .* _horizon_vector(only(upperbounds(irf)))
@@ -2150,7 +2160,7 @@ function summarize(
         lower, upper = upper, lower
     end
     return IRFSummary(
-        lp.response, term, only(coverages(irf)), scale_f, normalization,
+        lp.response, Symbol(shock), only(coverages(irf)), scale_f, normalization,
         irf.metadata.shocksize, collect(0:lp.horizon),
         scale_f .* _horizon_vector(point_estimate(irf)),
         abs(scale_f) .* _horizon_vector(irf.stderr),
@@ -2174,28 +2184,29 @@ end
 # MacroEconometricTools' Makie methods and Plots recipe for that object.
 
 """
-    irfplot(lp; term = lp.shock, levels = [0.95], normalization = UnitEffect(), kwargs...)
-        -> Makie.Figure
+    irfplot(lp; shock = lp.shock, coverage = [0.68, 0.9, 0.95], normalization = UnitEffect(),
+        kwargs...) -> Makie.Figure
     irfplot(lp, estimator; kwargs...)
 
-Plot the impulse response of `lp.response` to `term`, with a confidence band for each
-of `levels`. Requires a Makie backend (e.g. `CairoMakie`).
+Plot the impulse response of `lp.response` to the coefficient `shock`, with a confidence
+band for each level in `coverage`. Requires a Makie backend (e.g. `CairoMakie`).
 
 Bands use the estimator stored in `lp`; passing `estimator` plots
 `lp + vcov(estimator)`. They are the bands of [`as_irf_result`](@ref) with
-`coverage = levels` and `normalization` (see [`summarize`](@ref)). The figure is drawn by MacroEconometricTools' `irfplot` for that
+the same `coverage` and `normalization` (see [`summarize`](@ref)). The figure is drawn by MacroEconometricTools' `irfplot` for that
 object, which receives the remaining keywords (`bandcolor`, `bandalpha`, `linecolor`,
 `linewidth`, `drawzero`, `xtickstep`, `title`, `size`, ...).
 
-With Plots.jl, `plot(lp; term, levels, normalization)` and
-`plot(lp, estimator; term, levels, normalization)` draw the same object with
+With Plots.jl, `plot(lp; shock, coverage, normalization)` and
+`plot(lp, estimator; shock, coverage, normalization)` draw the same object with
 MacroEconometricTools' Plots recipe.
 """
 function MacroEconometricTools.irfplot(
-        lp::AbstractLocalProjection; term::Symbol = lp.shock, levels = [0.95],
-        normalization::AbstractNormalization = UnitEffect(), kwargs...
+        lp::AbstractLocalProjection; shock::_CoefName = lp.shock,
+        coverage = [0.68, 0.9, 0.95], normalization::AbstractNormalization = UnitEffect(),
+        kwargs...
     )
-    irf = _irf_result(lp, term, levels; diagnostics = false, normalization)
+    irf = _irf_result(lp, shock, coverage; diagnostics = false, normalization)
     return irfplot(irf; kwargs...)
 end
 
@@ -2208,20 +2219,21 @@ function MacroEconometricTools.irfplot(
 end
 
 """
-    irfplot!(ax, lp; term = lp.shock, levels = [0.95], normalization = UnitEffect(),
-        kwargs...) -> ax
+    irfplot!(ax, lp; shock = lp.shock, coverage = [0.68, 0.9, 0.95],
+        normalization = UnitEffect(), kwargs...) -> ax
     irfplot!(ax, lp, estimator; kwargs...)
 
-Draw the impulse response of `lp.response` to `term` onto the Makie `Axis` `ax`.
+Draw the impulse response of `lp.response` to the coefficient `shock` onto the Makie `Axis` `ax`.
 Bands and keywords are as in [`irfplot`](@ref); MacroEconometricTools' `irfplot!`
 draws the panel.
 """
 function MacroEconometricTools.irfplot!(
-        ax, lp::AbstractLocalProjection; term::Symbol = lp.shock, levels = [0.95],
-        normalization::AbstractNormalization = UnitEffect(), kwargs...
+        ax, lp::AbstractLocalProjection; shock::_CoefName = lp.shock,
+        coverage = [0.68, 0.9, 0.95], normalization::AbstractNormalization = UnitEffect(),
+        kwargs...
     )
-    irf = _irf_result(lp, term, levels; diagnostics = false, normalization)
-    return irfplot!(ax, irf; var = lp.response, shock = term, kwargs...)
+    irf = _irf_result(lp, shock, coverage; diagnostics = false, normalization)
+    return irfplot!(ax, irf; var = lp.response, shock = Symbol(shock), kwargs...)
 end
 
 function MacroEconometricTools.irfplot!(
@@ -2233,18 +2245,18 @@ function MacroEconometricTools.irfplot!(
 end
 
 @recipe function f(
-        lp::AbstractLocalProjection; term = lp.shock, levels = [0.95],
+        lp::AbstractLocalProjection; shock = lp.shock, coverage = [0.68, 0.9, 0.95],
         normalization = UnitEffect()
     )
-    return _irf_result(lp, term, levels; diagnostics = false, normalization)
+    return _irf_result(lp, shock, coverage; diagnostics = false, normalization)
 end
 
 @recipe function f(
         lp::AbstractLocalProjection,
         estimator::CovarianceMatrices.AbstractAsymptoticVarianceEstimator;
-        term = lp.shock, levels = [0.95], normalization = UnitEffect()
+        shock = lp.shock, coverage = [0.68, 0.9, 0.95], normalization = UnitEffect()
     )
-    return _irf_result(lp + vcov(estimator), term, levels; diagnostics = false, normalization)
+    return _irf_result(lp + vcov(estimator), shock, coverage; diagnostics = false, normalization)
 end
 
 # ============================================================================
@@ -2252,7 +2264,7 @@ end
 # ============================================================================
 
 """
-    as_irf_result(lp; term=lp.shock, vcov_estimator=nothing, coverage=[0.68, 0.90, 0.95],
+    as_irf_result(lp; shock=lp.shock, vcov_estimator=nothing, coverage=[0.68, 0.90, 0.95],
         normalization=UnitEffect())
 
 Convert a `LocalProjection` or `LocalProjectionIV` result to MET's `LocalProjectionIRFResult` type.
@@ -2264,7 +2276,7 @@ freedom for `EWC(B)`, standard normal otherwise). For IV results, first-stage
 diagnostics are included in metadata.
 
 # Keyword Arguments
-- `term::Symbol=lp.shock`: Which coefficient to extract (defaults to shock variable)
+- `shock=lp.shock`: the coefficient whose response is reported, as a `Symbol` or `String`
 - `vcov_estimator=nothing`: Covariance estimator for standard errors and bands (e.g.,
   `HR1()`); `nothing` uses the estimator stored in `lp` (see [`stderror`](@ref))
 - `coverage=[0.68, 0.90, 0.95]`: confidence levels for the bands, each strictly between
@@ -2293,20 +2305,20 @@ plot(irf)  # Uses MET's recipe
 """
 function as_irf_result(
         lp::AbstractLocalProjection;
-        term::Symbol = lp.shock,
+        shock::_CoefName = lp.shock,
         vcov_estimator = nothing,
         coverage = [0.68, 0.9, 0.95],
         normalization::AbstractNormalization = UnitEffect()
     )
     if vcov_estimator !== nothing
-        return as_irf_result(lp + vcov(vcov_estimator); term, coverage, normalization)
+        return as_irf_result(lp + vcov(vcov_estimator); shock, coverage, normalization)
     end
-    return _irf_result(lp, term, coverage; diagnostics = true, normalization)
+    return _irf_result(lp, shock, coverage; diagnostics = true, normalization)
 end
 
-function _check_levels(levels)
-    isempty(levels) && throw(ArgumentError("at least one confidence level is required"))
-    for c in levels
+function _check_coverage(coverage)
+    isempty(coverage) && throw(ArgumentError("at least one confidence level is required"))
+    for c in coverage
         0 < c < 1 || throw(
             ArgumentError("confidence levels must lie strictly between 0 and 1; got $c")
         )
@@ -2314,7 +2326,7 @@ function _check_levels(levels)
     return nothing
 end
 
-# The response × shock × horizon cube of a single (response, term) pair, as a vector
+# The response × shock × horizon cube of a single (response, shock) pair, as a vector
 # over horizons 0:H.
 _horizon_vector(a::AxisArray) = vec(Array(a))
 
@@ -2338,22 +2350,24 @@ and the plots) uses this value.
 critical_value(estimator, level::Real) = quantile(Normal(), (1 + level) / 2)
 critical_value(estimator::EWC, level::Real) = quantile(TDist(estimator.B), (1 + level) / 2)
 
-# Response path, standard errors and confidence bands for `term` under `normalization`
+# Response path, standard errors and confidence bands for the coefficient `shock` (a
+# `Symbol` or `String`) under `normalization`
 # at each level in `coverage`, using the covariance estimator stored in `lp` and its
 # critical values (`critical_value`). Every confidence bound the package reports
 # (`summarize`, `as_irf_result`, the plots) is computed here. With `diagnostics = true`,
 # IV results also carry the first-stage regressions per horizon.
 function _irf_result(
-        lp::AbstractLocalProjection, term::Symbol, coverage; diagnostics::Bool,
+        lp::AbstractLocalProjection, shock::_CoefName, coverage; diagnostics::Bool,
         normalization::AbstractNormalization = UnitEffect()
     )
+    shock = Symbol(shock)
     levels = collect(Float64, coverage)
-    _check_levels(levels)
-    beta, se, shocksize = _response_path(lp, term, normalization)
+    _check_coverage(levels)
+    beta, se, shocksize = _response_path(lp, shock, normalization)
     cube(v) = AxisArray(
         reshape(v, 1, 1, length(v)),
         Axis{:response}([lp.response]),
-        Axis{:shock}([term]),
+        Axis{:shock}([shock]),
         Axis{:horizon}(0:lp.horizon)
     )
     z = [critical_value(_vcov_estimator(lp), c) for c in levels]
@@ -2361,7 +2375,7 @@ function _irf_result(
     upper = [cube(beta .+ zc .* se) for zc in z]
 
     meta = (;
-        horizon = lp.horizon, formula = lp.base_formula, term, normalization, shocksize,
+        horizon = lp.horizon, formula = lp.base_formula, shock, normalization, shocksize,
     )
     if diagnostics && lp isa LocalProjectionIV
         meta = (meta..., is_iv = true, first_stage = [first_stage(lp, h) for h in 0:lp.horizon])

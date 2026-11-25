@@ -35,12 +35,12 @@ name the time and unit columns the same way:
 
 ```@example infer
 # HC1 (default)
-se_hc1 = stderror(lp_result; term=:x)
+se_hc1 = stderror(lp_result; shock=:x)
 println("HC1 standard errors: ", round.(se_hc1, digits=4))
 
 # HC3 (more conservative)
 lp_hc3 = lp_result + vcov(HC3())
-se_hc3 = stderror(lp_hc3; term=:x)
+se_hc3 = stderror(lp_hc3; shock=:x)
 println("HC3 standard errors: ", round.(se_hc3, digits=4))
 ```
 
@@ -51,11 +51,11 @@ For time series with autocorrelated errors:
 ```@example infer
 # Bartlett kernel with Newey-West bandwidth
 lp_nw = lp_result + vcov(Bartlett{NeweyWest}())
-se_nw = stderror(lp_nw; term=:x)
+se_nw = stderror(lp_nw; shock=:x)
 println("Newey-West SEs: ", round.(se_nw, digits=4))
 
 # Parzen kernel
-se_parzen = stderror(lp_result + vcov(Parzen{NeweyWest}()); term=:x)
+se_parzen = stderror(lp_result + vcov(Parzen{NeweyWest}()); shock=:x)
 println("Parzen SEs: ", round.(se_parzen, digits=4))
 ```
 
@@ -63,7 +63,7 @@ println("Parzen SEs: ", round.(se_parzen, digits=4))
 
 ```@example infer
 # Fixed bandwidth of 5
-se_fixed = stderror(lp_result + vcov(Bartlett(5)); term=:x)
+se_fixed = stderror(lp_result + vcov(Bartlett(5)); shock=:x)
 println("Fixed bandwidth SEs: ", round.(se_fixed, digits=4))
 ```
 
@@ -168,7 +168,7 @@ plot(lp_result, HC1())
 ```@example infer
 # Multiple confidence levels, scaled
 plot(lp_result, HC1();
-     levels=[0.68, 0.95],
+     coverage=[0.68, 0.95],
      title="Impulse Response Function",
      xlabel="Horizon",
      ylabel="Response",
