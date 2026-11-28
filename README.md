@@ -14,7 +14,7 @@ Pkg.add(url="https://github.com/gragusa/LocalProjections.jl")
 ## Example
 
 ```julia
-using LocalProjections, DataFrames, CovarianceMatrices, Plots
+using LocalProjections, DataFrames, Plots
 
 # Generate sample data
 n = 200
@@ -30,7 +30,7 @@ lp_result = lp(@formula(leads(y) ~ shock), df; horizon=20)
 lp_result = lp_result + vcov(Bartlett{NeweyWest}())
 
 # Extract the impulse response function
-path = coefpath(lp_result; shock=:shock)
+path = coef(lp_result; shock=:shock)
 se = stderror(lp_result; shock=:shock)
 
 # Plot IRF with 95% confidence bands

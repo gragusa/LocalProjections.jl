@@ -7,7 +7,7 @@ LocalProjections.jl supports two plotting backends: **Plots.jl** and **Makie.jl*
 All examples below assume you have estimated a local projection. Plots use the covariance estimator stored in the result (HC1 unless changed with `lp_result + vcov(estimator)`); passing an estimator as the second argument overrides it.
 
 ```julia
-using LocalProjections, DataFrames, StatsModels, CovarianceMatrices
+using LocalProjections, DataFrames
 
 df = DataFrame(y = cumsum(randn(200)), x = randn(200))
 lp_result = lp(@formula(leads(y) ~ x), df; horizon = 12)
@@ -121,4 +121,16 @@ These options are common to both backends:
 - **`shock`**: Which coefficient's impulse response to plot, as a `Symbol` or `String`. Defaults to the shock variable specified in `lp()` / `lpiv()`.
 - **`coverage`**: A vector of confidence levels, by default `[0.68, 0.9, 0.95]`. Multiple levels produce nested bands with decreasing opacity.
 
-To scale IRFs (e.g., to percentage points), convert with `irf()`, apply `rescale` from MacroEconometricTools.jl, and plot the rescaled object with `irfplot` or `plot`.
+## Rescaling
+
+To change the units of the response (for example, to percentage points) or flip the sign of the shock, convert with [`irf`](@ref), apply MacroEconometricTools' `rescale` (re-exported by LocalProjections), and plot the result. `rescale` multiplies the point estimates and bands by the factor and the standard errors by its absolute value. A negative factor swaps the lower and upper bounds.
+
+```julia
+ir = rescale(irf(lp_result), 100)     # responses × 100
+irfplot(ir)                           # Makie
+plot(ir)                              # Plots.jl
+
+rescale(irf(lp_result; coverage = [0.9]), :x => -1)   # response to a negative shock
+```
+
+`summarize(lp_result; scale = 100)` reports the same numbers as a table.

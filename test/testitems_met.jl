@@ -206,8 +206,8 @@ end
     shock_axis = AxisArrays.axes(irf_x2.data, Axis{:shock})
     @test AxisArrays.axisvalues(shock_axis)[1] == [:x2]
 
-    # Verify data matches coefpath for x2
-    coef_x2 = coefpath(lp_result; shock = :x2)
+    # Verify data matches coef for x2
+    coef_x2 = coef(lp_result; shock = :x2)
     @test vec(Array(irf_x2.data)) ≈ coef_x2
 end
 
@@ -306,7 +306,7 @@ end
     ir = irf(r; shock = :w, coverage = [0.68, 0.9])
     @test ir isa LocalProjectionIRFResult
     @test coverages(ir) == [0.68, 0.9]
-    @test vec(Array(point_estimate(ir))) == coefpath(r; shock = :w)
+    @test vec(Array(point_estimate(ir))) == coef(r; shock = :w)
     for (k, level) in pairs([0.68, 0.9])
         s = summarize(r; shock = :w, level)
         @test vec(Array(lowerbounds(ir)[k])) ≈ s.lower
@@ -328,4 +328,33 @@ end
     ]
     @test bands(irfplot(r)) ≈ bands(irfplot(irf(r)))
     @test length(bands(irfplot(r))) == 3
+end
+
+@testitem "rescale of an irf result matches summarize with scale" tags = [:met] begin
+    using LocalProjections
+    using MacroEconometricTools: MacroEconometricTools, LocalProjectionIRFResult,
+        point_estimate, lowerbounds, upperbounds
+    using DataFrames, StableRNGs
+    rng = StableRNG(21)
+    n = 150
+    df = DataFrame(x = randn(rng, n), w = randn(rng, n))
+    df.y = cumsum(0.4 .* df.x .+ randn(rng, n))
+    r = lp(@formula(leads(y) ~ x + w + lag(y, 1)), df; horizon = 5)
+
+    @test rescale === MacroEconometricTools.rescale
+    for c in (100, -2.5)
+        ir = rescale(irf(r; coverage = [0.68, 0.9]), c)
+        @test ir isa LocalProjectionIRFResult
+        @test ir.metadata.scale == [Float64(c)]
+        for (k, level) in pairs([0.68, 0.9])
+            s = summarize(r; level, scale = c)
+            @test vec(Array(point_estimate(ir))) ≈ s.coef
+            @test vec(Array(ir.stderr)) ≈ s.se
+            @test vec(Array(lowerbounds(ir)[k])) ≈ s.lower
+            @test vec(Array(upperbounds(ir)[k])) ≈ s.upper
+        end
+    end
+    # Per-shock form, by the name of the shock
+    @test Array(rescale(irf(r), :x => 3).data) ≈ 3 .* Array(irf(r).data)
+    @test_throws "Shock :w not found" rescale(irf(r), :w => 3)
 end

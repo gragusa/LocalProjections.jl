@@ -6,8 +6,6 @@ This tutorial covers robust variance estimation and IRF visualization.
 
 ```@example infer
 using LocalProjections, DataFrames, Random
-using StatsModels: @formula
-using CovarianceMatrices: HC1, HC3, Bartlett, Parzen, NeweyWest
 Random.seed!(456)
 
 n = 200
@@ -69,18 +67,42 @@ println("Fixed bandwidth SEs: ", round.(se_fixed, digits=4))
 
 ### Equal-weighted cosine (EWC)
 
-`EWC(B)` projects the regression moments on `B` cosine functions. With `B` fixed, its
-t-statistic is Student-t with `B` degrees of freedom in the limit (Lazarus, Lewis, Stock
-and Watson 2018), so the bands of an EWC result use Student-t(`B`) critical values,
-which are wider than the normal ones; every other estimator uses the normal quantile.
-`critical_value` gives the value used:
+`EWC(B)` projects the regression moments on `B` cosine functions. With `B` held fixed,
+the t-statistic has a Student-t distribution with `B` degrees of freedom, whatever value
+`B` takes, so the bands use t(`B`). `EWC()` chooses `B = floor(0.4 T^(2/3))` from the
+number of observations `T` of each horizon, the rule of Lazarus, Lewis, Stock and Watson
+(2018); a different `B` trades size against power, and its bands still use t(`B`).
 
 ```@example infer
-using CovarianceMatrices: EWC
 lp_ewc = lp_result + vcov(EWC(8))
 s_ewc = summarize(lp_ewc; level=0.95)
-println("Critical value: ", round(LocalProjections.critical_value(EWC(8), 0.95), digits=3))
 println("Half-widths: ", round.((s_ewc.upper .- s_ewc.lower) ./ 2, digits=3))
+```
+
+### Critical values
+
+Confidence intervals use Student-t critical values, with the degrees of freedom Regress
+uses for the model of each horizon: `G - 1` with clustered standard errors, where `G` is
+the number of clusters among the rows of that horizon, `B` with `EWC` standard errors,
+and the residual degrees of freedom otherwise. `LocalProjections.inference_dof` returns
+them, one per horizon:
+
+```@example infer
+LocalProjections.inference_dof(lp_ewc)
+```
+
+With `EWC()`, `B` is computed from the number of observations of each horizon (first
+column below), so it can be smaller at long horizons, where fewer observations remain:
+
+```@example infer
+lp_rule = lp_result + vcov(EWC())
+[nobs(lp_rule) LocalProjections.inference_dof(lp_rule)]
+```
+
+So the interval at horizon `h` is the one Regress reports for `horizonmodel(lp, h)`:
+
+```@example infer
+confint(lp_ewc)[3, :] ≈ confint(horizonmodel(lp_ewc, 2))[2, :]
 ```
 
 ## Summary Tables with `summarize()`
@@ -154,7 +176,8 @@ println("99% CI width: ", round.(summary_99.upper .- summary_99.lower, digits=3)
 
 ## Plotting IRFs
 
-Using Plots.jl with our plot recipes:
+Using Plots.jl with our plot recipes (see the [plotting tutorial](plotting.md) for Makie,
+customization and rescaling):
 
 ```@example infer
 using Plots
@@ -166,7 +189,7 @@ plot(lp_result, HC1())
 ### Customizing Plots
 
 ```@example infer
-# Multiple confidence levels, scaled
+# Two confidence levels
 plot(lp_result, HC1();
      coverage=[0.68, 0.95],
      title="Impulse Response Function",
@@ -195,5 +218,6 @@ plot(p1, p2, p3, layout=(1,3), size=(900, 300))
 | `Parzen{NeweyWest}()` | HAC with Parzen kernel |
 | `QuadraticSpectral{Andrews}()` | HAC with QS kernel |
 | `EWC(B)` | Equal-weighted cosine with `B` basis functions; Student-t(`B`) bands |
+| `EWC()` | Equal-weighted cosine with `B = floor(0.4 T^(2/3))` at each horizon |
 
 See [CovarianceMatrices.jl documentation](https://gragusa.github.io/CovarianceMatrices.jl/stable/) for more options.

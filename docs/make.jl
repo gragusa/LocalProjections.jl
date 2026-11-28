@@ -13,7 +13,8 @@ makedocs(
         "Tutorials" => [
             "Getting Started" => "tutorials/basic.md",
             "Transformations" => "tutorials/transformations.md",
-            "Inference and Plotting" => "tutorials/inference.md",
+            "Inference" => "tutorials/inference.md",
+            "Plotting" => "tutorials/plotting.md",
         ],
         "API Reference" => "api.md",
     ]

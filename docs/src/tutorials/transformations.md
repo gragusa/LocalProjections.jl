@@ -6,7 +6,6 @@ This tutorial covers lag/lead transformations and cumulative responses.
 
 ```@example trans
 using LocalProjections, DataFrames, Random
-using StatsModels: @formula
 Random.seed!(123)
 
 n = 150
@@ -45,7 +44,7 @@ The `leads(y)` term specifies ``y_{t+h}`` as the response:
 ```@example trans
 # Standard LP: y at horizon h
 lp_leads = lp(@formula(leads(y) ~ x), df; horizon=8)
-path = coefpath(lp_leads)
+path = coef(lp_leads)
 println("IRF: ", round.(path, digits=3))
 ```
 
@@ -56,7 +55,7 @@ Use `cumul(y)` to estimate cumulative impulse responses:
 ```@example trans
 # Cumulative: sum of y from t to t+h
 lp_cumul = lp(@formula(cumul(y) ~ x), df; horizon=8)
-irf_cumul = coefpath(lp_cumul)
+irf_cumul = coef(lp_cumul)
 println("Cumulative IRF: ", round.(irf_cumul, digits=3))
 ```
 
@@ -85,7 +84,7 @@ lp_anchor = lp(@formula(anchor(y, baseline) ~ x), df; horizon=8)
 lp_pipe = lp(@formula(leads(y)|baseline ~ x), df; horizon=8)
 
 # Verify they're identical
-println("Coefficients match: ", coefpath(lp_anchor) ≈ coefpath(lp_pipe))
+println("Coefficients match: ", coef(lp_anchor) ≈ coef(lp_pipe))
 ```
 
 The anchor stays **fixed at time ``t``** while ``y`` shifts forward:
@@ -100,7 +99,7 @@ The first row has no lag, so it is left out:
 
 ```@example trans
 lp_longdiff = lp(@formula(anchor(y, lag(y)) ~ x), df; horizon=8)
-println("Long-difference IRF: ", round.(coefpath(lp_longdiff), digits=4))
+println("Long-difference IRF: ", round.(coef(lp_longdiff), digits=4))
 ```
 
 When ``y_{t-1}`` is also a control, the long difference and `leads(y)` give the same
@@ -109,7 +108,7 @@ coefficient on `x` (only the coefficient on ``y_{t-1}`` changes, by one):
 ```@example trans
 lp_levels = lp(@formula(leads(y) ~ x + lag(y)), df; horizon=8)
 lp_diff = lp(@formula(anchor(y, lag(y)) ~ x + lag(y)), df; horizon=8)
-println("Same shock path: ", coefpath(lp_levels) ≈ coefpath(lp_diff))
+println("Same shock path: ", coef(lp_levels) ≈ coef(lp_diff))
 ```
 
 ## Nested Transformations
@@ -121,11 +120,11 @@ df.y_pos = abs.(df.y) .+ 1  # Positive values for log
 
 # Cumulative of log
 lp_cumul_log = lp(@formula(cumul(log(y_pos)) ~ x), df; horizon=5)
-println("Cumulative log IRF: ", round.(coefpath(lp_cumul_log), digits=4))
+println("Cumulative log IRF: ", round.(coef(lp_cumul_log), digits=4))
 
 # Leads of log
 lp_leads_log = lp(@formula(leads(log(y_pos)) ~ x), df; horizon=5)
-println("Leads log IRF: ", round.(coefpath(lp_leads_log), digits=4))
+println("Leads log IRF: ", round.(coef(lp_leads_log), digits=4))
 ```
 
 ### Anchored log differences
@@ -133,7 +132,7 @@ println("Leads log IRF: ", round.(coefpath(lp_leads_log), digits=4))
 ```@example trans
 # Anchored log transformation
 lp_anchor_log = lp(@formula(anchor(log(y_pos), baseline) ~ x), df; horizon=5)
-println("Anchored log IRF: ", round.(coefpath(lp_anchor_log), digits=4))
+println("Anchored log IRF: ", round.(coef(lp_anchor_log), digits=4))
 ```
 
 ## Summary

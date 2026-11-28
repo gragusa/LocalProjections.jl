@@ -434,7 +434,7 @@ end
     @test lp_robust isa LocalProjection
 
     # Coefficients should be unchanged
-    @test coefpath(lp_result) == coefpath(lp_robust)
+    @test coef(lp_result) == coef(lp_robust)
 
     # Horizon and metadata should be preserved
     @test lp_robust.horizon == lp_result.horizon
@@ -449,7 +449,7 @@ end
     # Test chaining: (lp + vcov(A)) + vcov(B)
     lp_chained = (lp_result + vcov(HC1())) + vcov(Bartlett{NeweyWest}())
     @test lp_chained isa LocalProjection
-    @test coefpath(lp_chained) == coefpath(lp_result)
+    @test coef(lp_chained) == coef(lp_result)
 end
 
 @testitem "stored vcov estimator drives inference" tags = [:vcov, :api] begin
@@ -529,7 +529,7 @@ end
     @test occursin(r"Vcov: +(CovarianceMatrices\.)?HR1\(\)", sprint(show, MIME"text/plain"(), result))
 
     # Extract IRF - coefficient should be close to 2.0 for horizon 0
-    ir = coefpath(result; shock = :x)
+    ir = coef(result; shock = :x)
     @test length(ir) == horizon + 1
     # IV should recover true effect ~2.0 (with some noise due to finite sample)
     @test ir[1] > 1.0 && ir[1] < 3.0  # Reasonable range
@@ -580,8 +580,8 @@ end
     @test "w" in names
 
     # Get coefficients for both terms
-    irf_x = coefpath(result; shock = :x)
-    irf_w = coefpath(result; shock = :w)
+    irf_x = coef(result; shock = :x)
+    irf_w = coef(result; shock = :w)
 
     @test length(irf_x) == horizon + 1
     @test length(irf_w) == horizon + 1
@@ -614,7 +614,7 @@ end
     @test result_hac isa LocalProjectionIV
 
     # Coefficients should be unchanged
-    @test coefpath(result) == coefpath(result_hac)
+    @test coef(result) == coef(result_hac)
 
     # Metadata should be preserved
     @test result_hac.horizon == result.horizon
@@ -626,7 +626,7 @@ end
     # Test chaining
     result_chained = (result + vcov(HC1())) + vcov(Bartlett{NeweyWest}())
     @test result_chained isa LocalProjectionIV
-    @test coefpath(result_chained) == coefpath(result)
+    @test coef(result_chained) == coef(result)
 end
 
 @testitem "lpiv with cumul response" tags = [:lpiv, :cumul] begin
@@ -652,7 +652,7 @@ end
     @test result isa LocalProjectionIV
     @test result.response == :y
 
-    ir = coefpath(result; shock = :x)
+    ir = coef(result; shock = :x)
     @test length(ir) == horizon + 1
 
     # Cumulative IRF should grow (roughly) with horizon
@@ -721,7 +721,7 @@ end
 
     # lpiv result for horizon 0
     result = lpiv(TSLS(), @formula(leads(y) ~ (x ~ z)), df; horizon = 0)
-    lpiv_coef = coefpath(result; shock = :x)[1]
+    lpiv_coef = coef(result; shock = :x)[1]
 
     # Manual 2SLS for comparison
     # Z = [ones, z], X = [ones, x]
@@ -801,7 +801,7 @@ end
         @test m.estimator == est
         @test coef(m) ≈ coef(ref)
         @test stderror(m) ≈ stderror(ref)
-        @test coefpath(r; shock = :x) != coefpath(rt; shock = :x)
+        @test coef(r; shock = :x) != coef(rt; shock = :x)
         # The first stage does not depend on the second-stage estimator
         @test first_stage(r, h).F_robust ≈ first_stage(rt, h).F_robust
         @test weakivtest(r, h).F_eff ≈ weakivtest(rt, h).F_eff
@@ -950,7 +950,7 @@ end
     @test length(nobs(result)) == horizon + 1
 
     # Verify coefficients are finite
-    ir = coefpath(result; shock = :x)
+    ir = coef(result; shock = :x)
     @test length(ir) == horizon + 1
     @test all(isfinite, ir)
 
@@ -981,13 +981,13 @@ end
     @test result isa LocalProjectionIV
     @test result.h0_identity == findfirst(==("x"), result.coef_names)
 
-    # coefpath: h=0 should be exactly 1.0 for the shock term
-    ir = coefpath(result; shock = :x)
+    # coef: h=0 should be exactly 1.0 for the shock term
+    ir = coef(result; shock = :x)
     @test ir[1] == 1.0
     @test all(isfinite, ir[2:end])
 
-    # coefpath for a non-shock term: h=0 should be 0.0
-    irf_w = coefpath(result; shock = :w)
+    # coef for a non-shock term: h=0 should be 0.0
+    irf_w = coef(result; shock = :w)
     @test irf_w[1] == 0.0
 
     # stderror: h=0 standard error is exactly 0, also after changing the estimator
@@ -1019,7 +1019,7 @@ end
     # OLS LP where response == shock
     ols_result = lp(@formula(leads(x) ~ x + w), df; horizon = horizon)
     @test ols_result.h0_identity == findfirst(==("x"), ols_result.coef_names)
-    irf_ols = coefpath(ols_result; shock = :x)
+    irf_ols = coef(ols_result; shock = :x)
     @test irf_ols[1] == 1.0
 
     # Non-tautological case: response != shock
@@ -1049,12 +1049,12 @@ end
     for f in (@formula(leads(w) ~ w + x + lags(y, 2)), @formula(cumul(w) ~ w + x + lags(y, 2)))
         r = lp(f, df; horizon = H, shock = :x)
         @test r.h0_identity == findfirst(==("w"), r.coef_names)
-        @test coefpath(r)[1] === 0.0
-        @test coefpath(r; shock = :w)[1] === 1.0
+        @test coef(r)[1] === 0.0
+        @test coef(r; shock = :w)[1] === 1.0
         @test stderror(r)[1] === 0.0
         @test stderror(r + vcov(Bartlett{NeweyWest}()))[1] === 0.0
         jx = findfirst(==("x"), r.coef_names)
-        @test coefpath(r)[2:end] == [coef(horizonmodel(r, h))[jx] for h in 1:H]
+        @test coef(r)[2:end] == [coef(horizonmodel(r, h))[jx] for h in 1:H]
         s = summarize(r; normalization = UnitStd())
         @test s.coef[1] === 0.0
         @test s.se[1] === 0.0
@@ -1066,21 +1066,21 @@ end
     ra = lp(@formula(anchor(x, v) ~ x + w), df; horizon = H, shock = :x)
     @test ra.h0_identity === nothing
     b0 = coef(horizonmodel(ra, 0))[2]
-    @test coefpath(ra)[1] == b0
+    @test coef(ra)[1] == b0
     @test !isapprox(b0, 1.0; atol = 1.0e-3)
     @test stderror(ra)[1] > 0
 
     # Absorbed fixed effects keep the identity
     rf = lp(@formula(leads(w) ~ w + x + fe(id)), df; horizon = H, shock = :x, unit = :id, time = :t)
     @test rf.h0_identity == findfirst(==("w"), rf.coef_names)
-    @test coefpath(rf)[1] === 0.0
+    @test coef(rf)[1] === 0.0
     @test stderror(rf)[1] === 0.0
 
     # IV: an exogenous regressor at t as the response
     ri = lpiv(TSLS(), @formula(leads(w) ~ (x ~ z) + w), df; horizon = H, shock = :x)
     @test ri.h0_identity == findfirst(==("w"), ri.coef_names)
-    @test coefpath(ri)[1] === 0.0
-    @test coefpath(ri; shock = :w)[1] === 1.0
+    @test coef(ri)[1] === 0.0
+    @test coef(ri; shock = :w)[1] === 1.0
     @test stderror(ri + vcov(HC1()))[1] === 0.0
     @test weakivtest(ri)[1] === nothing
     @test_throws "weakivtest is undefined at horizon 0 when the response equals the regressor w" weakivtest(ri, 0)
@@ -1177,11 +1177,11 @@ end
     f = @formula(leads(y) ~ x + lags(w, 2))
     r_df = lp(f, df; horizon = H)
     r_nt = lp(f, (; y, x, z, w); horizon = H)
-    @test coefpath(r_nt) == coefpath(r_df)
+    @test coef(r_nt) == coef(r_df)
     @test nobs(r_nt) == nobs(r_df)
     fiv = @formula(cumul(y) ~ (x ~ z) + w)
-    @test coefpath(lpiv(TSLS(), fiv, Tables.rowtable(df); horizon = H)) ==
-        coefpath(lpiv(TSLS(), fiv, df; horizon = H))
+    @test coef(lpiv(TSLS(), fiv, Tables.rowtable(df); horizon = H)) ==
+        coef(lpiv(TSLS(), fiv, df; horizon = H))
     @test_throws "data must be a Tables.jl table" lp(f, [y x]; horizon = H)
 
     # String columns enter through StatsModels contrasts (dummy coding)
@@ -1283,19 +1283,19 @@ end
     @test (riv.unit, riv.time) == (:id, :t)
 
     # Row order does not matter; a single unit matches the time-series fit
-    @test coefpath(lp(@formula(cumul(y) ~ x), df; horizon = H, unit = :id, time = :t)) ==
-        coefpath(rc)
+    @test coef(lp(@formula(cumul(y) ~ x), df; horizon = H, unit = :id, time = :t)) ==
+        coef(rc)
     a = df[df.id .== "a", :]
     f = @formula(leads(y) ~ x + lags(z, 2))
-    @test coefpath(lp(f, a; horizon = H, unit = :id, time = :t)) == coefpath(lp(f, a; horizon = H))
-    @test coefpath(lp(f, a[end:-1:1, :]; horizon = H, time = :t)) == coefpath(lp(f, a; horizon = H))
+    @test coef(lp(f, a; horizon = H, unit = :id, time = :t)) == coef(lp(f, a; horizon = H))
+    @test coef(lp(f, a[end:-1:1, :]; horizon = H, time = :t)) == coef(lp(f, a; horizon = H))
 
     # Any sortable time values; units of different lengths, some shorter than the horizon
     quarterly = transform(shuffled, :t => ByRow(t -> "$(2000 + (t - 1) ÷ 4)Q$(mod1(t, 4))") => :q)
     rq = lp(
         @formula(leads(y) ~ x + lags(z, 1) + id), quarterly; horizon = H, unit = :id, time = :q
     )
-    @test coefpath(rq) == coefpath(r)
+    @test coef(rq) == coef(r)
     short = vcat(df[df.t .>= 4, :], DataFrame(id = "d", t = [1, 2], y = 1.0, x = 1.0, z = 1.0))
     rs = lp(@formula(leads(y) ~ x), short; horizon = H, unit = :id, time = :t)
     @test nobs(rs) == [N * (T - 3 - h) + max(2 - h, 0) for h in 0:H]
@@ -1455,8 +1455,8 @@ end
     @test all(h -> coefnames(horizonmodel(r, h)) == ["x", "w"], 0:H)
     # Absorbing the unit effects gives the coefficients of unit dummies
     rd = lp(@formula(leads(y) ~ x + w + sid), shuffled; horizon = H, unit = :id, time = :t)
-    @test coefpath(r) ≈ coefpath(rd)
-    @test coefpath(r; shock = :w) ≈ coefpath(rd; shock = :w)
+    @test coef(r) ≈ coef(rd)
+    @test coef(r; shock = :w) ≈ coef(rd; shock = :w)
 
     for h in 0:H
         d = at_horizon(h)
@@ -1560,7 +1560,7 @@ end
         end
     end
     # A singleton is fitted exactly, so dropping it leaves the coefficients unchanged
-    @test coefpath(lp(f, df; horizon = H)) ≈ coefpath(lp(f, df; horizon = H, drop_singletons = false))
+    @test coef(lp(f, df; horizon = H)) ≈ coef(lp(f, df; horizon = H, drop_singletons = false))
 
     rf = lp(f, df; horizon = H, sample = :fixed)
     @test allequal(rf.rows)
@@ -1609,11 +1609,11 @@ end
         @test stderror(horizonmodel(r + vcov(CR1(:g)), h)) ≈ stderror(fm + vcov(CR1(:g)))
         @test stderror(horizonmodel(r + vcov(dk), h)) ≈ stderror(fm + vcov(dk))
     end
-    @test !(coefpath(r) ≈ coefpath(lp(f, df; horizon = H)))
+    @test !(coef(r) ≈ coef(lp(f, df; horizon = H)))
 
     # Rescaling the weights changes nothing
     r7 = lp(f, df; horizon = H, weights = :w7)
-    @test coefpath(r7) ≈ coefpath(r)
+    @test coef(r7) ≈ coef(r)
     @test stderror(r7) ≈ stderror(r)
     @test shockstd(r7) ≈ shockstd(r)
     for est in (HC1(), CR1(:g), dk)
@@ -1624,7 +1624,7 @@ end
     # Unit weights reproduce the unweighted fit
     r1, r0 = lp(f, df; horizon = H, weights = :one), lp(f, df; horizon = H)
     @test shockstd(r1) ≈ shockstd(r0)
-    @test coefpath(r1) ≈ coefpath(r0)
+    @test coef(r1) ≈ coef(r0)
     @test summarize(r1; normalization = UnitStd()).se ≈ summarize(r0; normalization = UnitStd()).se
 
     # σ̂² = Σ w̃ ε̂² / (n₀ − k₀), w̃ = w / mean(w), with ε̂ the WLS residual of x on (1, c)
@@ -1686,7 +1686,7 @@ end
     )
     rp = lp(f, panel; horizon = 2, unit = :id, time = :t, weights = :w)
     rs = lp(f, panel[shuffle(rng, 1:(G * T)), :]; horizon = 2, unit = :id, time = :t, weights = :w)
-    @test coefpath(rs) ≈ coefpath(rp)
+    @test coef(rs) ≈ coef(rp)
     @test stderror(rs) ≈ stderror(rp)
     @test shockstd(rs) ≈ shockstd(rp)
     @test summarize(rs; normalization = UnitStd()).se ≈ summarize(rp; normalization = UnitStd()).se
@@ -1708,7 +1708,7 @@ end
         @test !(fs.F_robust ≈ first_stage(v0, h).F_robust)
         @test weakivtest(v, h).F_eff ≈ weakivtest(fi).F_eff
     end
-    @test coefpath(lpiv(TSLS(), fiv, df; horizon = H, weights = :w7)) ≈ coefpath(v)
+    @test coef(lpiv(TSLS(), fiv, df; horizon = H, weights = :w7)) ≈ coef(v)
 
     # Invalid weights
     @test_throws "weights column `nope` is not in the data" lp(f, df; horizon = 1, weights = :nope)
@@ -1762,8 +1762,8 @@ end
     end
     @test lp(f, df; horizon = H, subset = keep).rows == r.rows
     # Filtering the data first lets leads skip over the removed rows
-    @test !(coefpath(lp(f, df[keep, :]; horizon = H)) ≈ coefpath(r))
-    @test coefpath(lp(f, df; horizon = H, subset = trues(n))) ≈ coefpath(lp(f, df; horizon = H))
+    @test !(coef(lp(f, df[keep, :]; horizon = H)) ≈ coef(r))
+    @test coef(lp(f, df; horizon = H, subset = trues(n))) ≈ coef(lp(f, df; horizon = H))
     @test all(isfinite, summarize(r; normalization = UnitStd()).se)
 
     # With `sample = :fixed`, the common sample lies within the mask
@@ -1794,9 +1794,9 @@ end
     perm = shuffle(rng, 1:(G * T))
     rs = lp(f, panel[perm, :]; horizon = 2, unit = :id, time = :t, subset = pmask[perm])
     @test rs.rows == rp.rows
-    @test coefpath(rs) ≈ coefpath(rp)
+    @test coef(rs) ≈ coef(rp)
     @test stderror(rs) ≈ stderror(rp)
-    @test !(coefpath(lp(f, panel; horizon = 2, unit = :id, time = :t)) ≈ coefpath(rp))
+    @test !(coef(lp(f, panel; horizon = 2, unit = :id, time = :t)) ≈ coef(rp))
     @test all(h -> !any(rp.rows[h + 1] .& .!pmask), 0:2)
 
     # Invalid masks
@@ -1834,7 +1834,7 @@ end
         @formula(leads(y) ~ x + m2 + m3 + m4 + m5 + m6 + m7 + m8 + m9 + m10 + m11 + m12), df;
         horizon = H
     )
-    @test coefpath(r) ≈ coefpath(re)
+    @test coef(r) ≈ coef(re)
     @test stderror(r) ≈ stderror(re)
     @test "month: 2" in coefnames(horizonmodel(r, 0))
     for h in 0:H
@@ -1847,16 +1847,16 @@ end
     r12 = lp(@formula(leads(y) ~ x + month), df; horizon = H, contrasts = Dict(:month => DummyCoding(base = 12)))
     @test "month: 1" in coefnames(horizonmodel(r12, 0))
     @test !("month: 12" in coefnames(horizonmodel(r12, 0)))
-    @test coefpath(r12) ≈ coefpath(r)
+    @test coef(r12) ≈ coef(r)
     @test stderror(r12) ≈ stderror(r)
 
     # A categorical instrument in lpiv equals explicit dummy instruments
     v = lpiv(TSLS(), @formula(leads(y) ~ (x ~ z + q)), df; horizon = H, contrasts = Dict(:q => DummyCoding()))
     ve = lpiv(TSLS(), @formula(leads(y) ~ (x ~ z + q2 + q3 + q4)), df; horizon = H)
-    @test coefpath(v) ≈ coefpath(ve)
+    @test coef(v) ≈ coef(ve)
     @test stderror(v) ≈ stderror(ve)
     @test first_stage(v, 1).F_robust ≈ first_stage(ve, 1).F_robust
-    @test !(coefpath(v) ≈ coefpath(lpiv(TSLS(), @formula(leads(y) ~ (x ~ z + q)), df; horizon = H)))
+    @test !(coef(v) ≈ coef(lpiv(TSLS(), @formula(leads(y) ~ (x ~ z + q)), df; horizon = H)))
 
     # A hinted column with missing or NaN is an error, not a category
     dm = copy(df)
@@ -1884,7 +1884,7 @@ end
     n = 100
     df = DataFrame(x = randn(rng, n), w = randn(rng, n), y = randn(rng, n))
     r = lp(@formula(leads(y) ~ x + w), df; horizon = 3)
-    @test coefpath(r; shock = "w") == coefpath(r; shock = :w)
+    @test coef(r; shock = "w") == coef(r; shock = :w)
     @test stderror(r; shock = "w") == stderror(r; shock = :w)
     @test shockstd(r; shock = "w") == shockstd(r; shock = :w)
     s = summarize(r; shock = "w")
@@ -1893,7 +1893,7 @@ end
     @test irf(r; shock = "w").metadata.shock === :w
     rs = lp(@formula(leads(y) ~ x + w), df; horizon = 3, shock = "w")
     @test rs.shock === :w
-    @test coefpath(rs) == coefpath(r; shock = :w)
+    @test coef(rs) == coef(r; shock = :w)
 
     # The Tables column and the display name the shock
     @test :shock in Tables.columnnames(Tables.columns(s))
@@ -1901,9 +1901,91 @@ end
     @test occursin("shock=w", sprint(show, s))
 
     # Unknown names list the coefficients; the `term` keyword no longer exists
-    @test_throws "`z` is not a coefficient of the model; available coefficients: (Intercept), x, w" coefpath(r; shock = "z")
-    @test_throws MethodError coefpath(r; term = :x)
+    @test_throws "`z` is not a coefficient of the model; available coefficients: (Intercept), x, w" coef(r; shock = "z")
+    @test_throws MethodError coef(r; term = :x)
     @test_throws MethodError summarize(r; term = :x)
+end
+
+@testitem "StatsAPI accessors across horizons" tags = [:api, :core] begin
+    using LocalProjections
+    using DataFrames, StableRNGs, Test
+    rng = StableRNG(17)
+    n = 200
+    df = DataFrame(x = randn(rng, n), w = randn(rng, n))
+    df.y = cumsum(0.5 .* df.x .+ randn(rng, n))
+    r = lp(@formula(leads(y) ~ x + w + lag(y, 1)), df; horizon = 5)
+
+    @test !isdefined(LocalProjections, :coefpath)
+    @test coef(r) == [coef(horizonmodel(r, h))[2] for h in 0:5]
+    @test coef(r; shock = :w) == [coef(horizonmodel(r, h))[3] for h in 0:5]
+
+    # confint is the `lower`/`upper` of summarize at the same level
+    for level in (0.68, 0.9, 0.95)
+        s = summarize(r; level)
+        @test confint(r; level) == [s.lower s.upper]
+    end
+    @test size(confint(r)) == (6, 2)
+    @test confint(r) == confint(r; level = 0.95)
+    # Row h + 1 is the row of the shock in Regress's confint of the horizon-h model
+    for est in (HC1(), EWC(6), Bartlett{NeweyWest}()), level in (0.68, 0.9)
+        re = r + vcov(est)
+        se = summarize(re; level)
+        @test confint(re; level) == [se.lower se.upper]
+        for h in 0:5
+            @test confint(re; shock = "w", level)[h + 1, :] ≈
+                confint(horizonmodel(re, h); level)[3, :]
+        end
+    end
+    @test_throws "strictly between 0 and 1" confint(r; level = 1.0)
+    @test_throws "strictly between 0 and 1" confint(r; level = 0)
+
+    # Estimator first, as in CovarianceMatrices and Regress
+    @test stderror(HC3(), r) == stderror(r + vcov(HC3()))
+    @test stderror(HC3(), r; shock = :w) == stderror(r + vcov(HC3()); shock = :w)
+    @test confint(HC3(), r; level = 0.9) == confint(r + vcov(HC3()); level = 0.9)
+    @test confint(Bartlett{NeweyWest}(), r) == confint(r + vcov(Bartlett{NeweyWest}()))
+
+    # Exact horizon-0 rows: interval collapses to the exact coefficient
+    ry = lp(@formula(leads(x) ~ x + w), df; horizon = 3)
+    @test confint(ry)[1, :] == [1.0, 1.0]
+    @test confint(ry; shock = :w)[1, :] == [0.0, 0.0]
+
+    # IV projections
+    df.z = df.x .+ randn(rng, n)
+    riv = lpiv(TSLS(), @formula(leads(y) ~ (x ~ z) + w), df; horizon = 3)
+    siv = summarize(riv; level = 0.9)
+    @test coef(riv) == siv.coef
+    @test confint(riv; level = 0.9) == [siv.lower siv.upper]
+    @test confint(HC3(), riv) == confint(riv + vcov(HC3()))
+    ix = findfirst(==("x"), coefnames(riv))
+    for h in 0:3
+        @test confint(riv)[h + 1, :] ≈ confint(horizonmodel(riv, h))[ix, :]
+    end
+end
+
+@testitem "using LocalProjections alone runs the documented examples" tags = [:api] begin
+    # A fresh module sees only what `using LocalProjections` brings into scope.
+    m = Module()
+    Core.eval(m, :(using LocalProjections))
+    Core.eval(
+        m, quote
+            df = (; y = cumsum(randn(120)), x = randn(120), month = repeat(1:12, 10))
+            r = lp(@formula(leads(y) ~ x), df; horizon = 8)
+            mh = horizonmodel(r, 4)
+            tbl = coeftable(mh)
+            bx = coef(mh)[findfirst(==("x"), coefnames(mh))]
+            ci = confint(HC3(), r)
+            rh = r + vcov(Bartlett{NeweyWest}())
+            rc = lp(
+                @formula(leads(y) ~ x + month), df; horizon = 2,
+                contrasts = Dict(:month => DummyCoding())
+            )
+        end
+    )
+    @test m.bx == coef(m.r)[5]
+    @test size(m.ci) == (9, 2)
+    @test m.tbl isa LocalProjections.StatsBase.CoefTable
+    @test m.rc isa LocalProjection
 end
 
 @testitem "Horizon-indexed model access" tags = [:api, :core] begin
@@ -1921,7 +2003,7 @@ end
     r = lp(@formula(leads(y) ~ x), df; horizon = H)
     ix = findfirst(==("x"), coefnames(r))
     @test coefnames(r) == ["(Intercept)", "x"]
-    @test [coef(horizonmodel(r, h))[ix] for h in 0:H] == coefpath(r)
+    @test [coef(horizonmodel(r, h))[ix] for h in 0:H] == coef(r)
     @test nobs(r) == [nobs(horizonmodel(r, h)) for h in 0:H] == [n - h for h in 0:H]
     @test horizonmodel(r, Int32(2)) === horizonmodel(r, 2)
     @test_throws "horizon -1 is outside the estimated horizons 0:3" horizonmodel(r, -1)
@@ -1929,7 +2011,7 @@ end
     @test_throws MethodError coefnames(r, 0)
 
     riv = lpiv(TSLS(), @formula(leads(y) ~ (x ~ z)), df; horizon = H)
-    @test [coef(horizonmodel(riv, h))[ix] for h in 0:H] == coefpath(riv)
+    @test [coef(horizonmodel(riv, h))[ix] for h in 0:H] == coef(riv)
     @test nobs(riv) == [n - h for h in 0:H]
     @test_throws "horizon 4 is outside the estimated horizons 0:3" horizonmodel(riv, H + 1)
 end
@@ -1986,28 +2068,35 @@ end
     @test_throws msg Plots.plot(r; coverage = [95])
 end
 
-@testitem "critical values follow the covariance estimator" tags = [:vcov, :summarize, :api] begin
+@testitem "confidence bands use Regress's Student-t degrees of freedom" tags = [:vcov, :summarize, :api] begin
     using LocalProjections
-    using LocalProjections: critical_value
+    using LocalProjections: inference_dof
     using DataFrames, StableRNGs, Test
-    using CovarianceMatrices: HC1, HC3, EWC, Bartlett, NeweyWest
-    using Distributions: Normal, TDist, quantile
+    using Regress: Regress, dof_residual
+    using Distributions: TDist, quantile
+    using CovarianceMatrices: ewc_nbasis
 
-    # EWC(B): Student-t with B degrees of freedom; everything else: standard normal
-    for level in (0.68, 0.9, 0.95)
-        @test critical_value(EWC(8), level) == quantile(TDist(8), (1 + level) / 2)
-        @test critical_value(HC1(), level) == quantile(Normal(), (1 + level) / 2)
-        @test critical_value(Bartlett{NeweyWest}(), level) == critical_value(HC3(), level)
-    end
-    @test critical_value(EWC(4), 0.95) > critical_value(EWC(16), 0.95) > critical_value(HC1(), 0.95)
+    @test inference_dof === Regress.inference_dof
 
     rng = StableRNG(1110)
     n = 150
     df = DataFrame(x = randn(rng, n), y = cumsum(randn(rng, n)))
     r = lp(@formula(leads(y) ~ x + lags(y, 2)), df; horizon = 6)
-    for (est, c) in ((EWC(6), quantile(TDist(6), 0.95)), (HC1(), quantile(Normal(), 0.95)))
+    # EWC(B) has B degrees of freedom at every horizon; EWC() takes B from the number of
+    # observations of each horizon. Other non-cluster estimators keep dof_residual.
+    T_h = nobs(r)
+    @test T_h == 148:-1:142
+    @test ewc_nbasis.(T_h) == [11, 11, 11, 11, 10, 10, 10]
+    for (est, df_h) in (
+            (HC1(), [dof_residual(horizonmodel(r, h)) for h in 0:6]),
+            (Bartlett{NeweyWest}(), [dof_residual(horizonmodel(r, h)) for h in 0:6]),
+            (EWC(6), fill(6, 7)), (EWC(), ewc_nbasis.(T_h)))
         re = r + vcov(est)
-        beta, se = coefpath(re), stderror(re)
+        dof = inference_dof(re)
+        @test dof == df_h
+        @test dof == [Regress.inference_dof(horizonmodel(re, h)) for h in 0:6]
+        c = quantile.(TDist.(dof), 0.95)
+        beta, se = coef(re), stderror(re)
         s = summarize(re; level = 0.9)
         @test s.lower ≈ beta .- c .* se
         @test s.upper ≈ beta .+ c .* se
@@ -2016,10 +2105,29 @@ end
         @test vec(Array(only(ir.lower))) ≈ s.lower
         @test vec(Array(only(ir.upper))) ≈ s.upper
     end
-    # A negative scale swaps the bounds of the Student-t interval as well
-    s = summarize(r + vcov(EWC(6)); level = 0.9, scale = -1)
+    # A negative scale swaps the bounds
+    re = r + vcov(EWC(6))
+    s = summarize(re; level = 0.9, scale = -1)
     @test all(s.lower .<= s.upper)
-    @test s.upper ≈ -(coefpath(r) .- quantile(TDist(6), 0.95) .* stderror(r + vcov(EWC(6))))
+    @test s.upper ≈ -(coef(re) .- quantile.(TDist.(inference_dof(re)), 0.95) .* stderror(re))
+
+    # Clustered standard errors: G - 1, with G the number of clusters among the rows of
+    # each horizon. Unit 6 has a response only in periods 1-3, so it leaves at h = 3.
+    T = 12
+    panel = DataFrame(
+        id = repeat(1:6, inner = T), t = repeat(1:T, 6), x = randn(rng, 6T),
+        y = allowmissing(randn(rng, 6T))
+    )
+    panel.y[(panel.id .== 6) .& (panel.t .> 3)] .= missing
+    rp = lp(@formula(leads(y) ~ x), panel; horizon = 4, unit = :id, time = :t)
+    @test inference_dof(rp) == [5, 5, 5, 4, 4]
+    @test inference_dof(rp) == [Regress.inference_dof(horizonmodel(rp, h)) for h in 0:4]
+    for level in (0.68, 0.95)
+        sp = summarize(rp; level)
+        for h in 0:4
+            @test [sp.lower[h + 1], sp.upper[h + 1]] ≈ confint(horizonmodel(rp, h); level)[2, :]
+        end
+    end
 end
 
 @testitem "long differences anchor on the response's own lag" tags = [:anchor, :panel, :core] begin
@@ -2035,19 +2143,19 @@ end
     # anchor(y, lag(y)) is y_{t+h} - y_{t-1}: the same projection as a precomputed lag
     r = lp(@formula(anchor(y, lag(y)) ~ x), df; horizon = H)
     r_col = lp(@formula(anchor(y, ylag) ~ x), df; horizon = H)
-    @test coefpath(r) ≈ coefpath(r_col)
+    @test coef(r) ≈ coef(r_col)
     @test nobs(r) == [n - 1 - h for h in 0:H]
     for h in 0:H
         rows = 2:(n - h)
         X = [ones(length(rows)) df.x[rows]]
-        @test coefpath(r)[h + 1] ≈ (X \ (df.y[rows .+ h] .- df.y[rows .- 1]))[2]
+        @test coef(r)[h + 1] ≈ (X \ (df.y[rows .+ h] .- df.y[rows .- 1]))[2]
     end
 
     # With y_{t-1} as a control the shock coefficient equals that of leads(y)
     r_levels = lp(@formula(leads(y) ~ x + lag(y)), df; horizon = H)
     r_diff = lp(@formula(anchor(y, lag(y)) ~ x + lag(y)), df; horizon = H)
-    @test coefpath(r_diff) ≈ coefpath(r_levels)
-    @test coefpath(r_diff; shock = :y_lag1) ≈ coefpath(r_levels; shock = :y_lag1) .- 1
+    @test coef(r_diff) ≈ coef(r_levels)
+    @test coef(r_diff; shock = :y_lag1) ≈ coef(r_levels; shock = :y_lag1) .- 1
 
     # In a panel the lag is taken within each unit
     T = 20
@@ -2092,7 +2200,7 @@ end
         re = r + vcov(est)
         s = summarize(re; normalization = UnitStd(), level = 0.9)
         @test s.shocksize ≈ sigma
-        @test s.coef ≈ sigma .* coefpath(r)
+        @test s.coef ≈ sigma .* coef(r)
         for h in 0:H
             rows = 2:(n - h)
             Xh = design(rows)
@@ -2111,16 +2219,29 @@ end
         @test !(s.se ≈ sigma .* stderror(re))
     end
 
-    # The bands use the estimator's critical value: Student-t(B) for EWC(B)
+    # The bands use the Student-t critical values of each horizon's model
     re = r + vcov(EWC(6))
     s = summarize(re; normalization = UnitStd(), level = 0.9)
-    @test s.lower ≈ s.coef .- quantile(TDist(6), 0.95) .* s.se
-    @test s.upper ≈ s.coef .+ quantile(TDist(6), 0.95) .* s.se
+    c = quantile.(TDist.(LocalProjections.inference_dof(re)), 0.95)
+    @test s.lower ≈ s.coef .- c .* s.se
+    @test s.upper ≈ s.coef .+ c .* s.se
     ir = irf(re; normalization = UnitStd(), coverage = [0.9])
     @test vec(Array(only(ir.lower))) ≈ s.lower
     @test ir.metadata.normalization === UnitStd()
     @test ir.metadata.shocksize ≈ sigma
     @test irf(re).metadata.shocksize == 1.0
+
+    # EWC() uses the B chosen for each horizon model in every term of the variance, not
+    # one chosen from the stacked contributions: horizon 0 has 199 rows (B = 13) and
+    # horizon 14 has 185 (B = 12), while the contributions have 199 rows at every horizon.
+    r14 = lp(@formula(leads(y) ~ x + lag(y) + lag(x)), df; horizon = 14)
+    @test LocalProjections.inference_dof(r14 + vcov(EWC()))[[1, 15]] == [13, 12]
+    s_rule = summarize(r14 + vcov(EWC()); normalization = UnitStd())
+    for (h, B) in ((0, 13), (14, 12))
+        s_B = summarize(r14 + vcov(EWC(B)); normalization = UnitStd())
+        @test s_rule.se[h + 1] ≈ s_B.se[h + 1]
+        @test s_rule.lower[h + 1] ≈ s_B.lower[h + 1]
+    end
 
     # The summary records the normalization and the shock size
     tbl = DataFrame(s)
@@ -2173,7 +2294,7 @@ end
             DriscollKraay(Bartlett{NeweyWest}(); tis = :t, iis = :id),
         )
         s = summarize(r + vcov(est); normalization = UnitStd())
-        @test s.coef ≈ shockstd(r) .* coefpath(r)
+        @test s.coef ≈ shockstd(r) .* coef(r)
         @test all(isfinite, s.se) && all(>(0), s.se)
     end
 end
@@ -2184,16 +2305,24 @@ end
     for name in (
             :AbstractLocalProjection, :lp, :lpiv, :TSLS, :LIML, :Fuller, :KClass,
             :leads, :lags, :lag, :lead, :cumul, :anchor,
-            :first_stage, :weakivtest, :irf, :irfplot, :irfplot!, :fe,
+            :first_stage, :weakivtest, :irf, :rescale, :irfplot, :irfplot!, :fe,
             :shockstd, :UnitStd, :UnitEffect,
+            :coef, :coefnames, :confint, :coeftable, :nobs, :stderror, :vcov,
+            # re-exported from CovarianceMatrices and StatsModels
+            :HC1, :HC3, :Bartlett, :NeweyWest, :CR1, :EWC, :DriscollKraay,
+            :DummyCoding, :EffectsCoding, :term,
         )
         @test Base.isexported(LocalProjections, name)
     end
-    for name in (:CumulTerm, :LeadTerm, :AnchorTerm, :critical_value)
+    @test !isdefined(LocalProjections, :coefpath)
+    @test !isdefined(LocalProjections, :critical_value)
+    for name in (:CumulTerm, :LeadTerm, :AnchorTerm, :inference_dof)
         @test Base.ispublic(LocalProjections, name)
         @test !Base.isexported(LocalProjections, name)
     end
-    for name in (:WeakIVTestResult, :FirstStageIV, :LocalProjectionIRFResult, :LPSchemaContext, :VcovSpec)
+    # `VcovSpec` is exported by CovarianceMatrices, which LocalProjections re-exports
+    @test Base.isexported(LocalProjections, :VcovSpec)
+    for name in (:WeakIVTestResult, :FirstStageIV, :LocalProjectionIRFResult, :LPSchemaContext)
         @test !Base.ispublic(LocalProjections, name)
     end
 end

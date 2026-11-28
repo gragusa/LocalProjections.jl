@@ -14,7 +14,6 @@ using Random
 using StableRNGs
 
 using LocalProjections
-using CovarianceMatrices
 
 # ============================================================================
 # Data Generation
@@ -160,11 +159,11 @@ end
 # Coefficient Path Extraction Benchmarks
 # ----------------------------------------------------------------------------
 
-SUITE["coefpath"] = BenchmarkGroup()
+SUITE["coef"] = BenchmarkGroup()
 
 let rng = StableRNG(DEFAULT_SEED + 40)
     df = generate_lp_data(rng, 500)
     lp_result = lp(@formula(leads(y) ~ x + lag(w)), df; horizon = 24)
 
-    SUITE["coefpath"]["h24"] = @benchmarkable coefpath($lp_result; shock = :x)
+    SUITE["coef"]["h24"] = @benchmarkable coef($lp_result; shock = :x)
 end

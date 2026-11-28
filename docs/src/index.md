@@ -22,7 +22,7 @@ Pkg.add("LocalProjections")
 ## Quick Start
 
 ```julia
-using LocalProjections, DataFrames, CovarianceMatrices
+using LocalProjections, DataFrames
 
 # Create data
 df = DataFrame(y = randn(100), x = randn(100))
@@ -31,7 +31,7 @@ df = DataFrame(y = randn(100), x = randn(100))
 lp_result = lp(@formula(leads(y) ~ x), df; horizon=12)
 
 # Get impulse response
-path = coefpath(lp_result)
+path = coef(lp_result)
 
 # Standard errors (HC1 by default; HAC via `+ vcov(...)`)
 se = stderror(lp_result)

@@ -18,7 +18,6 @@ The sequence ``\{\beta_0, \beta_1, \ldots, \beta_H\}`` traces out the response o
 ```@example basic
 using LocalProjections
 using DataFrames
-using StatsModels: @formula
 using Random
 
 Random.seed!(42)
@@ -44,7 +43,7 @@ lp_result = lp(@formula(leads(y) ~ shock), df; horizon=10)
 ### Extract the Impulse Response
 
 ```@example basic
-path = coefpath(lp_result)
+path = coef(lp_result)
 println("IRF coefficients: ", round.(path, digits=3))
 ```
 
@@ -54,7 +53,7 @@ You can include lagged controls to improve efficiency:
 
 ```@example basic
 lp_controlled = lp(@formula(leads(y) ~ shock + lag(y, 1) + lag(y, 2)), df; horizon=10)
-irf_controlled = coefpath(lp_controlled)
+irf_controlled = coef(lp_controlled)
 println("Controlled IRF: ", round.(irf_controlled, digits=3))
 ```
 

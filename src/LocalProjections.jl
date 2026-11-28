@@ -1,32 +1,41 @@
 module LocalProjections
 
 export AbstractLocalProjection, LocalProjection, LocalProjectionIV, IRFSummary
-export lp, lpiv, TSLS, LIML, Fuller, KClass, fe, horizonmodel, coefpath, nobs, stderror, vcov, summarize, first_stage, weakivtest
+export lp, lpiv, TSLS, LIML, Fuller, KClass, fe, horizonmodel, summarize, first_stage, weakivtest
+export coef, coefnames, confint, coeftable, nobs, stderror, vcov
 export @formula, lag, lead, cumul, lags, leads, anchor
-export irf, shockstd, UnitEffect, UnitStd
+export irf, rescale, shockstd, UnitEffect, UnitStd
 export irfplot, irfplot!
-public CumulTerm, LeadTerm, AnchorTerm, critical_value
+public CumulTerm, LeadTerm, AnchorTerm, inference_dof
+
+using Reexport: @reexport
+# Covariance estimators (`HC1`, `Bartlett`, `CR1`, `EWC`, ...) and the StatsModels
+# formula and contrast types (`DummyCoding`, ...) are available after
+# `using LocalProjections` alone, as after `using Regress`.
+@reexport using StatsModels
+@reexport using CovarianceMatrices
 
 using PrettyTables: pretty_table, TextHighlighter, TextTableFormat,
     text_table_borders__unicode_rounded, @crayon_str
 using Tables: Tables
 using StatsModels: StatsModels, AbstractTerm, Term, FunctionTerm, ConstantTerm,
-    FormulaTerm, term, @formula
+    FormulaTerm, coefnames, term, @formula
 using Regress: Regress, OLSMatrixEstimator, IVMatrixEstimator, ols, iv, TSLS, LIML, Fuller,
     KClass, AbstractIVEstimator,
-    VcovSpec, lags, fe, first_stage, weakivtest
+    VcovSpec, lags, fe, first_stage, weakivtest, inference_dof
 using CovarianceMatrices: CovarianceMatrices, CR, CR0, CR1, CR2, CR3, Cluster, Clustering,
     DriscollKraay, EWC, HAC, HR, HR0, Fixed, Uncorrelated, Bartlett, Parzen,
     QuadraticSpectral, Truncated, TukeyHanning, aVar, bandwidth, bread, clusters,
-    momentmatrix, timekernel, timeindex, unitindex
+    information, momentmatrix, timekernel, timeindex, unitindex
 using Statistics: mean, quantile
-using Distributions: Normal, TDist
+using Distributions: TDist
 using RecipesBase: RecipesBase, @recipe
 using ShiftedArrays: lag, lead
-using StatsBase: StatsBase, StatisticalModel, coef, dof_residual, modelmatrix, nobs, response,
-    stderror, vcov
+using StatsBase: StatsBase, StatisticalModel, coef, coeftable, confint, dof_residual,
+    modelmatrix, nobs, response, stderror, vcov
 using AxisArrays: AxisArrays, AxisArray, Axis
 using MacroEconometricTools: MacroEconometricTools, LocalProjectionIRFResult, irf, irfplot, irfplot!,
+    rescale,
     point_estimate, lowerbounds, upperbounds, coverages, AbstractNormalization, UnitEffect,
     UnitStd
 
@@ -331,6 +340,11 @@ Computes y_{t+h} - z_t where:
 At h=0: returns y_t - z_t
 At h=1: returns y_{t+1} - z_t
 At h=2: returns y_{t+2} - z_t, etc.
+
+In formulas passed to [`lp`](@ref) and [`lpiv`](@ref), the pipe `response | z` is the
+same as `anchor(response, z)`, and the response may be transformed:
+`@formula(leads(y) | z ~ x)` and `@formula(cumul(y) | z ~ x)`. Outside these formulas
+`|` keeps its StatsModels meaning.
 """
 function anchor(response::T, anchor_var::S) where {T <: AbstractTerm, S <: AbstractTerm}
     return AnchorTerm{T, S}(response, anchor_var, nothing)
@@ -436,28 +450,9 @@ on `StatisticalModel` in effect.
 """
 abstract type LPSchemaContext <: StatisticalModel end
 
-"""
-    apply_schema for FunctionTerm{typeof(|)}
-
-Intercepts pipe operator in formulas to create AnchorTerm for anchored responses.
-Enables syntax like:
-- `@formula(leads(y)|z ~ x)` - equivalent to `@formula(anchor(y, z) ~ x)`
-- `@formula(cumul(y)|z ~ x)` - cumulative response anchored to z
-
-The pipe creates an AnchorTerm where:
-- lhs is the response term (can be transformed: leads(y), cumul(y), log(y), etc.)
-- rhs is the anchor term (stays fixed at time t)
-
-# Examples
-```julia
-# Standard: y_{t+h}
-lp(@formula(leads(y) ~ x), df; horizon=12)
-
-# Anchored: y_{t+h} - z_t (pipe syntax)
-lp(@formula(leads(y)|z ~ x), df; horizon=12)
-
-```
-"""
+# In `lp` and `lpiv` formulas, `response | z` becomes `AnchorTerm(response, z)`: the
+# response (possibly transformed, e.g. `leads(y)` or `cumul(y)`) is shifted to t+h while
+# the anchor `z` stays at t.
 function StatsModels.apply_schema(
         t::FunctionTerm{typeof(|)}, sch::StatsModels.Schema, ctx::Type{<:LPSchemaContext}
     )
@@ -484,8 +479,13 @@ Supertype of local projection results: [`LocalProjection`](@ref) (OLS, from
 [`lp`](@ref)) and [`LocalProjectionIV`](@ref) (IV, from [`lpiv`](@ref)). Each holds
 one fitted Regress.jl model per horizon `0:horizon`.
 
-Per-horizon models are reached with [`horizonmodel`](@ref); `coefnames` and
-[`nobs`](@ref) give the coefficient names and the sample size at each horizon.
+Per-horizon models are reached with [`horizonmodel`](@ref).
+
+The StatsAPI accessors on a local projection return one entry per horizon, with element
+(or row) `h + 1` for horizon `h`: [`coef`](@ref), [`stderror`](@ref) and
+[`confint`](@ref) for one coefficient (the `shock` keyword), and [`nobs`](@ref) for the
+sample size, which is why `nobs` returns a `Vector{Int}` rather than a number.
+[`coefnames`](@ref) is shared by all horizons.
 """
 abstract type AbstractLocalProjection end
 
@@ -497,7 +497,7 @@ Return the fitted Regress.jl model for horizon `h`, where `0 ≤ h ≤ lp.horizo
 The model supports the StatsAPI accessors (`coef`, `coefnames`, `coeftable`, `vcov`,
 `stderror`, `nobs`, ...), and `coefnames(horizonmodel(lp, h)) == coefnames(lp)`. When the
 horizon-0 response is itself a regressor (the shock, or a regressor entered at `t`), the
-model at `h = 0` regresses that variable on itself; [`coefpath`](@ref) and
+model at `h = 0` regresses that variable on itself; [`coef`](@ref) and
 [`stderror`](@ref) report the exact values at that horizon instead.
 
 Throws an `ArgumentError` when `h` is outside `0:lp.horizon`.
@@ -602,7 +602,7 @@ lp_result = lp(@formula(leads(y) ~ x), df; horizon=12)
 lp_robust = lp_result + vcov(Bartlett{NeweyWest}())
 
 # Coefficients unchanged, but models now have HAC vcov
-@assert coefpath(lp_result) == coefpath(lp_robust)
+@assert coef(lp_result) == coef(lp_robust)
 ```
 """
 function Base.:+(lp::LocalProjection, v::VcovSpec)
@@ -1433,8 +1433,9 @@ columns (strings, `CategoricalArray`s) enter as categorical variables through
 StatsModels contrasts. `contrasts` sets the coding of a variable, as in
 `Regress.ols(df, formula; contrasts)`: `contrasts = Dict(:month => DummyCoding())` codes
 the integer column `month` as categorical, and `DummyCoding(base = 12)` changes its base
-level (the coding types come from StatsModels). Each key must be a variable of the
-formula. A variable coded as categorical must not contain `missing` or `NaN`.
+level (LocalProjections re-exports the StatsModels coding types). Each key must be a
+variable of the formula. A variable coded as categorical must not contain `missing` or
+`NaN`.
 
 Without `time`, row order is time order. With `time = :t`, rows are sorted by the
 column `t` first, and a time value that appears twice is an error. For a panel, `unit`
@@ -1460,7 +1461,7 @@ dummy per unit; the shock coefficient is the same.
 
 The response must be written with `leads(y)`, `cumul(y)`, `anchor(y, z)` or the pipe
 syntax `y|z`. `shock` names the coefficient whose path is reported by
-[`coefpath`](@ref) and [`summarize`](@ref); by default it is the first regressor other
+[`coef`](@ref) and [`summarize`](@ref); by default it is the first regressor other
 than the intercept. A `shock` that is not a coefficient of the model is an error.
 
 Rows are kept in place, and `missing` or `NaN` values exclude a row only from the
@@ -1507,7 +1508,7 @@ For instrumental variables, use [`lpiv`](@ref).
 # Example
 ```julia
 result = lp(@formula(leads(y) ~ x + lags(w, 4)), df; horizon = 12)
-coefpath(result)            # path of `x`
+coef(result)            # path of `x`
 ```
 """
 function lp(
@@ -1740,7 +1741,7 @@ e.g. `leads(y) ~ (x ~ z) + fe(id)`.
 
 # Example
 ```julia
-using LocalProjections, DataFrames, CovarianceMatrices
+using LocalProjections, DataFrames
 
 # Generate data with endogeneity
 n = 200
@@ -1755,7 +1756,7 @@ df = DataFrame(y=y, x=x, z=z)
 result = lpiv(TSLS(), @formula(leads(y) ~ (x ~ z)), df; horizon=5)
 
 # Extract IRF (should be ~2.0, OLS would be biased)
-path = coefpath(result; shock = :x)
+path = coef(result; shock = :x)
 
 # Apply HAC standard errors
 result_hac = result + vcov(Bartlett{NeweyWest}())
@@ -1833,7 +1834,7 @@ Montiel-Olea-Pflueger robust weak instrument test for horizon `h` (0-indexed).
 
 When the horizon-0 response is itself a regressor (the endogenous shock, or an
 exogenous regressor entered at `t`), the horizon-0 coefficients are exact (see
-[`coefpath`](@ref)) and there is no IV estimate to test; `weakivtest(lpiv, 0)` then
+[`coef`](@ref)) and there is no IV estimate to test; `weakivtest(lpiv, 0)` then
 throws an `ArgumentError`. `first_stage(lpiv, 0)` remains available.
 
 # Keyword Arguments
@@ -1896,17 +1897,18 @@ function _term_index(lp::AbstractLocalProjection, shock::_CoefName)
 end
 
 """
-    coefpath(lp; shock = lp.shock) -> Vector{Float64}
+    coef(lp::AbstractLocalProjection; shock = lp.shock) -> Vector{Float64}
 
 Coefficient of `shock` across horizons; element `h + 1` belongs to horizon `h`. `shock`
-names a coefficient, as a `Symbol` or a `String` (as returned by `coefnames`).
+names a coefficient, as a `Symbol` or a `String` (as returned by `coefnames`). The
+coefficients of every regressor at horizon `h` are `coef(horizonmodel(lp, h))`.
 
 When the horizon-0 response is itself a regressor, that regression fits exactly: the
 value at `h = 0` is exactly 1 for that regressor and 0 for every other term. This is the
 case when the response is the shock (`leads(x) ~ x + ...`), and when it is a regressor
 entered at `t`, e.g. `leads(w) ~ w + x + ...`, whose response to `x` is 0 on impact.
 """
-function coefpath(lp::AbstractLocalProjection; shock::_CoefName = lp.shock)
+function StatsBase.coef(lp::AbstractLocalProjection; shock::_CoefName = lp.shock)
     idx = _term_index(lp, shock)
     coefficients = [coef(horizonmodel(lp, h))[idx] for h in 0:lp.horizon]
     if lp.h0_identity !== nothing
@@ -1923,13 +1925,16 @@ Standard errors of the coefficient `shock` across horizons; element `h + 1` belo
 Each horizon uses the covariance estimator stored in its model: HC1 after [`lp`](@ref)
 or [`lpiv`](@ref), or the one applied with `lp + vcov(estimator)`. When the horizon-0
 response is itself a regressor, the standard error at `h = 0` is exactly 0 (see
-[`coefpath`](@ref)).
+[`coef`](@ref)).
+
+Passing a CovarianceMatrices.jl `estimator` first, as in CovarianceMatrices and
+Regress, is the same as `stderror(lp + vcov(estimator); shock)`.
 
 # Example
 ```julia
 r = lp(@formula(leads(y) ~ x), df; horizon = 8)
 stderror(r)                                  # HC1
-stderror(r + vcov(Bartlett{NeweyWest}()))    # HAC
+stderror(Bartlett{NeweyWest}(), r)           # HAC
 ```
 """
 function StatsBase.stderror(lp::AbstractLocalProjection; shock::_CoefName = lp.shock)
@@ -1939,6 +1944,76 @@ function StatsBase.stderror(lp::AbstractLocalProjection; shock::_CoefName = lp.s
         se[1] = 0.0
     end
     return se
+end
+
+function StatsBase.stderror(
+        estimator::CovarianceMatrices.AbstractAsymptoticVarianceEstimator,
+        lp::AbstractLocalProjection; kwargs...
+    )
+    return stderror(lp + vcov(estimator); kwargs...)
+end
+
+"""
+    confint(lp::AbstractLocalProjection; shock = lp.shock, level = 0.95) -> Matrix{Float64}
+    confint(estimator, lp::AbstractLocalProjection; kwargs...) -> Matrix{Float64}
+
+`level` confidence intervals for the coefficient `shock` across horizons, as an
+`(lp.horizon + 1) × 2` matrix: row `h + 1` holds the lower and upper bound at horizon
+`h`. `level` must lie strictly between 0 and 1.
+
+At horizon `h` the bounds are `coef ± c * stderror`, where `c` is the `1 - (1 - level) / 2`
+quantile of the Student-t distribution with `inference_dof(lp)[h + 1]` degrees of freedom
+(see [`inference_dof`](@ref)), the critical value of Regress's `confint`. So row `h + 1`
+equals the row of `shock` in `confint(horizonmodel(lp, h); level)`, except at `h = 0`
+when the horizon-0 response is itself a regressor (see [`coef`](@ref)), and the bounds
+equal the `lower` and `upper` columns of [`summarize`](@ref) with the same `level`.
+
+Passing a CovarianceMatrices.jl `estimator` first is the same as
+`confint(lp + vcov(estimator); kwargs...)`.
+"""
+function StatsBase.confint(
+        lp::AbstractLocalProjection; shock::_CoefName = lp.shock, level::Real = 0.95
+    )
+    _check_coverage((level,))
+    c = _critical_values(lp, level)
+    beta = coef(lp; shock)
+    se = stderror(lp; shock)
+    return hcat(beta .- c .* se, beta .+ c .* se)
+end
+
+function StatsBase.confint(
+        estimator::CovarianceMatrices.AbstractAsymptoticVarianceEstimator,
+        lp::AbstractLocalProjection; kwargs...
+    )
+    return confint(lp + vcov(estimator); kwargs...)
+end
+
+"""
+    inference_dof(lp::AbstractLocalProjection) -> Vector{Int}
+
+Degrees of freedom of the Student-t distribution behind the confidence intervals at each
+horizon; element `h + 1` is Regress's `inference_dof(horizonmodel(lp, h))`.
+
+- With cluster-robust standard errors (`CR0`–`CR3`, `Cluster`) it is `G - 1`, where `G`
+  is the number of clusters among the rows of that horizon, or the smallest number over
+  several cluster dimensions.
+- With `EWC(B)` standard errors it is `B` at every horizon: for fixed `B` the t-statistic
+  has a Student-t distribution with `B` degrees of freedom (Lazarus, Lewis, Stock and
+  Watson 2018). `EWC()` chooses `B = floor(0.4 T^(2/3))` from the number of observations
+  `T` of each horizon, so `B` can fall as the horizon grows.
+- Otherwise it is the residual degrees of freedom of the horizon's model,
+  `dof_residual(horizonmodel(lp, h))`.
+
+[`confint`](@ref), [`summarize`](@ref), [`irf`](@ref) and the plots all use these
+degrees of freedom.
+"""
+Regress.inference_dof(lp::AbstractLocalProjection) = [inference_dof(m) for m in lp.models]
+
+# The critical value of a two-sided `level` interval at each horizon: the
+# `1 - (1 - level) / 2` quantile of the Student-t distribution with `inference_dof(lp)`
+# degrees of freedom, written as in Regress's `confint` so that the bounds agree with it.
+function _critical_values(lp::AbstractLocalProjection, level::Real)
+    return [quantile(TDist(d), 1 - (1 - level) / 2) for d in inference_dof(lp)]
 end
 
 # The estimator as given, before clusters named by column are resolved per horizon.
@@ -2031,7 +2106,7 @@ end
 # The response path of `shock` under `normalization`, its standard errors, and the size of
 # the shock in the units of `shock`.
 function _response_path(lp::AbstractLocalProjection, shock::Symbol, ::UnitEffect)
-    return (coef = coefpath(lp; shock), se = stderror(lp; shock), shocksize = 1.0)
+    return (coef = coef(lp; shock), se = stderror(lp; shock), shocksize = 1.0)
 end
 
 # Responses to a one-standard-deviation shock, θ_h = σ β_h, estimated by σ̂ β̂_h. The
@@ -2050,7 +2125,7 @@ end
 function _response_path(lp::AbstractLocalProjection, shock::Symbol, ::UnitStd)
     idx = _term_index(lp, shock)
     (; residual, sigma, meanweight) = _shock_residual(lp, idx)
-    beta = coefpath(lp; shock)
+    beta = coef(lp; shock)
     se = stderror(lp; shock)
     rows0 = lp.rows[1]
     shock_part = (abs2.(residual) .- mean(abs2, residual)) ./
@@ -2092,11 +2167,14 @@ end
 # clustered estimators use their uncorrected versions (HR0, CR0). A HAC kernel that
 # selects its bandwidth from the data, alone or inside Driscoll-Kraay, uses the
 # bandwidth selected for the horizon model, so every term of the variance shares one
-# kernel and one bandwidth.
+# kernel and one bandwidth. `EWC()` likewise uses the number of basis functions chosen
+# for the horizon model, which has fewer rows than the stacked contributions, so the
+# variance and the critical value share one `B`.
 _moment_estimator(k, V) = k
 _moment_estimator(::Union{HR, Uncorrelated}, V) = HR0()
 _moment_estimator(k::CR, V) = CR0(clusters(k))
 _moment_estimator(k::HAC, V) = _fixed_bandwidth(k, V)
+_moment_estimator(::EWC, V) = EWC(information(V).B)
 function _moment_estimator(k::DriscollKraay, V)
     return DriscollKraay(_fixed_bandwidth(timekernel(k), V), timeindex(k), unitindex(k))
 end
@@ -2127,7 +2205,9 @@ _kernel_with_bandwidth(::TukeyHanning, bw) = TukeyHanning(bw)
 Table of the impulse response to the coefficient `shock` (a `Symbol` or `String`), with
 standard errors and `level` confidence intervals, all multiplied by `scale`; `level`
 must lie strictly between 0 and 1. The
-intervals use the critical value of the covariance estimator ([`critical_value`](@ref)).
+intervals use Student-t critical values with the degrees of freedom of each horizon's
+model ([`inference_dof`](@ref)), as Regress's `confint` does, so they equal
+[`confint`](@ref) with the same `level`.
 The numbers are those of [`irf`](@ref) with `coverage = [level]`. A negative
 `scale` flips the sign of the response, and the bounds swap so that `lower <= upper`.
 
@@ -2140,8 +2220,8 @@ The numbers are those of [`irf`](@ref) with `coverage = [level]`. A negative
   the delta method, which includes the sampling error of `σ̂` and its covariance with
   `β_h`; both are estimated with the covariance estimator of `lp` (heteroskedasticity-
   robust and clustered estimators without their finite-sample corrections, HAC kernels
-  with the bandwidth selected for the horizon's model). The intervals use the
-  estimator's critical value, as for `UnitEffect()`.
+  with the bandwidth selected for the horizon's model). The intervals use the same
+  critical values as for `UnitEffect()`.
 
 The default is `UnitEffect()`, unlike MacroEconometricTools' `irf` for VARs, which
 defaults to `UnitStd()` (see [`irf`](@ref)).
@@ -2278,9 +2358,10 @@ The impulse response of `lp.response` to the coefficient `shock` (a `Symbol` or
 for each level in `coverage` (each strictly between 0 and 1).
 
 Bands are `coef ± c * se`, with `se` from the covariance estimator stored in `lp` (see
-[`stderror`](@ref)) and `c` its critical value for each level ([`critical_value`](@ref):
-Student-t with `B` degrees of freedom for `EWC(B)`, standard normal otherwise). Passing a
-CovarianceMatrices.jl `estimator` is the same as `irf(lp + vcov(estimator); kwargs...)`.
+[`stderror`](@ref)) and `c` the Student-t critical value for each level with the degrees
+of freedom of each horizon's model ([`inference_dof`](@ref)), as in Regress's `confint`.
+Passing a CovarianceMatrices.jl `estimator` is the same as
+`irf(lp + vcov(estimator); kwargs...)`.
 [`summarize`](@ref) reports the same numbers for one level, and [`irfplot`](@ref) draws
 this object.
 
@@ -2295,7 +2376,7 @@ regressions of every horizon (`first_stage`).
 
 # Example
 ```julia
-using LocalProjections, CovarianceMatrices
+using LocalProjections
 
 r = lp(@formula(leads(y) ~ x), df; horizon = 12)
 ir = irf(r, HR1(); coverage = [0.9])
@@ -2333,31 +2414,11 @@ end
 # over horizons 0:H.
 _horizon_vector(a::AxisArray) = vec(Array(a))
 
-"""
-    critical_value(estimator, level) -> Float64
-
-The two-sided critical value `c` of a `level` confidence interval `coef ± c * se`
-whose standard error comes from the covariance `estimator`, i.e. the `(1 + level) / 2`
-quantile of the reference distribution of the t-statistic:
-
-- `EWC(B)`: Student-t with `B` degrees of freedom. With a fixed number `B` of cosine
-  basis functions the EWC t-statistic is t-distributed with `B` degrees of freedom in
-  the limit, and normal critical values undercover (Lazarus, Lewis, Stock and Watson
-  2018, "HAR Inference: Recommendations for Practice", JBES).
-- every other estimator (HC/HR, HAC kernels, clustered, Driscoll-Kraay, VARHAC):
-  standard normal.
-
-Every confidence bound the package reports ([`summarize`](@ref), [`irf`](@ref)
-and the plots) uses this value.
-"""
-critical_value(estimator, level::Real) = quantile(Normal(), (1 + level) / 2)
-critical_value(estimator::EWC, level::Real) = quantile(TDist(estimator.B), (1 + level) / 2)
-
 # Response path, standard errors and confidence bands for the coefficient `shock` (a
-# `Symbol` or `String`) under `normalization`
-# at each level in `coverage`, using the covariance estimator stored in `lp` and its
-# critical values (`critical_value`). Every confidence bound the package reports
-# (`summarize`, `irf`, the plots) is computed here. With `diagnostics = true`,
+# `Symbol` or `String`) under `normalization` at each level in `coverage`, using the
+# covariance estimator stored in `lp` and the Student-t critical values of
+# `_critical_values`. Every confidence bound the package reports (`summarize`, `irf`,
+# the plots) is computed here. With `diagnostics = true`,
 # IV results also carry the first-stage regressions per horizon.
 function _irf_result(
         lp::AbstractLocalProjection, shock::_CoefName, coverage; diagnostics::Bool,
@@ -2373,9 +2434,9 @@ function _irf_result(
         Axis{:shock}([shock]),
         Axis{:horizon}(0:lp.horizon)
     )
-    z = [critical_value(_vcov_estimator(lp), c) for c in levels]
-    lower = [cube(beta .- zc .* se) for zc in z]
-    upper = [cube(beta .+ zc .* se) for zc in z]
+    c = [_critical_values(lp, level) for level in levels]
+    lower = [cube(beta .- ck .* se) for ck in c]
+    upper = [cube(beta .+ ck .* se) for ck in c]
 
     meta = (;
         horizon = lp.horizon, formula = lp.base_formula, shock, normalization, shocksize,
