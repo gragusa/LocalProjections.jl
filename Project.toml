@@ -25,7 +25,7 @@ Regress = { rev = "main", url = "https://github.com/gragusa/Regress.jl" }
 Aqua = "0.8"
 AxisArrays = "0.4"
 CairoMakie = "0.15"
-CovarianceMatrices = "0.33.1"
+CovarianceMatrices = "0.34"
 DataFrames = "1"
 Distributions = "0.25"
 ExplicitImports = "1.15"
